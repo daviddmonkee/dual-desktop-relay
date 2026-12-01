@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "RELAY_SELF=%~f0"
 set "RELAY_DIR=%~dp0"
@@ -32,11 +32,20 @@ $outFile = $null
 $noClip = $false
 $budget = 24000
 for ($i = 0; $i -lt $tokens.Count; $i++) {
-    if ($tokens[$i] -eq "--out" -and ($i + 1) -lt $tokens.Count) {
+    if ($tokens[$i] -eq "--out") {
+        if (($i + 1) -ge $tokens.Count -or $tokens[$i + 1] -match '^--') {
+            Write-Host "[错误] --out 参数缺少输出文件路径。" -ForegroundColor Red
+            exit 1
+        }
         $outFile = $tokens[$i + 1]
         $i++
-    } elseif ($tokens[$i] -eq "--budget" -and ($i + 1) -lt $tokens.Count) {
-        $budget = [int]$tokens[$i + 1]
+    } elseif ($tokens[$i] -eq "--budget") {
+        $parsedBudget = 0
+        if (($i + 1) -ge $tokens.Count -or -not [int]::TryParse($tokens[$i + 1], [ref]$parsedBudget) -or $parsedBudget -lt 1) {
+            Write-Host "[错误] --budget 参数必须为正整数。" -ForegroundColor Red
+            exit 1
+        }
+        $budget = $parsedBudget
         $i++
     } elseif ($tokens[$i] -eq "--no-clip") {
         $noClip = $true
@@ -51,37 +60,69 @@ if (-not (Test-Path -LiteralPath $geminiPath) -or -not (Test-Path -LiteralPath $
     exit 1
 }
 
+function Test-NoReparsePointUnderBase {
+    param([string]$CandidateFull, [string]$BaseFull)
+    if (-not $CandidateFull.StartsWith($BaseFull, [StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+    $curr = $CandidateFull.TrimEnd('\')
+    $baseClean = $BaseFull.TrimEnd('\')
+    while ($curr.Length -gt $baseClean.Length) {
+        if (Test-Path -LiteralPath $curr) {
+            try {
+                $item = Get-Item -LiteralPath $curr -Force -ErrorAction Stop
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    return $false
+                }
+            } catch {
+                return $false
+            }
+        }
+        $parent = Split-Path -Parent $curr
+        if (-not $parent -or $parent -eq $curr) { break }
+        $curr = $parent.TrimEnd('\')
+    }
+    return $true
+}
+
 $baseFull = ([IO.Path]::GetFullPath($baseDir)).TrimEnd('\') + '\'
 $geminiText = ([IO.File]::ReadAllText($geminiPath, [Text.Encoding]::UTF8) -replace "`r`n", "`n").Trim()
 $handoffText = ([IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8) -replace "`r`n", "`n").Trim()
 
-# 1. 提取 HANDOFF.md 中引用的 outputs/*.md 文件（禁止 .. 穿越）
-$refSet = New-Object System.Collections.Generic.HashSet[string]
-foreach ($m in [regex]::Matches($handoffText, 'outputs/([A-Za-z0-9_\-\.\u4e00-\u9fa5/]+\.md)')) {
-    $rel = "outputs/" + $m.Groups[1].Value
-    if ($rel -notmatch '\.\.') {
-        [void]$refSet.Add($rel)
+$blockedPaths = 0
+
+# 1. 提取 HANDOFF.md 中引用的 outputs/*.md 文件（兼容空格、中文与大小写，禁止 .. 穿越与重解析点）
+$refSet = New-Object System.Collections.Generic.HashSet[string] ([StringComparer]::OrdinalIgnoreCase)
+foreach ($m in [regex]::Matches($handoffText, '(?i)outputs[/\\]([^\r\n`*?"<>|]+?\.md)(?=[`\s\)\],，。；;]|$)')) {
+    $sub = ($m.Groups[1].Value.Trim() -replace '\\', '/')
+    $rel = "outputs/" + $sub
+    if ($rel -match '\.\.') {
+        $blockedPaths++
+        continue
     }
+    [void]$refSet.Add($rel)
 }
 
 # 2. 提取反引号内的精确行号代码切片 `path/to/file.ext:Start-End`
 $sliceKeys = New-Object System.Collections.Generic.HashSet[string]
 $sliceList = New-Object System.Collections.Generic.List[object]
-$blockedSlices = 0
 foreach ($m in [regex]::Matches($handoffText, '`([^`\r\n:]+):(\d+)-(\d+)`')) {
     $relRaw = $m.Groups[1].Value.Trim()
-    $startLine = [int]$m.Groups[2].Value
-    $endLine = [int]$m.Groups[3].Value
+    $startLine = 0
+    $endLine = 0
+    if (-not [int]::TryParse($m.Groups[2].Value, [ref]$startLine) -or -not [int]::TryParse($m.Groups[3].Value, [ref]$endLine)) {
+        continue
+    }
 
     if ($relRaw -match '://' -or $relRaw -match '^\s*[/\\]' -or $relRaw -match '^[A-Za-z]:' -or $relRaw -match '\.\.') {
-        $blockedSlices++
+        $blockedPaths++
         continue
     }
 
     $winRel = ($relRaw -replace '/', '\').TrimStart('\')
     $candidateFull = [IO.Path]::GetFullPath((Join-Path $baseFull $winRel))
-    if (-not $candidateFull.StartsWith($baseFull, [StringComparison]::OrdinalIgnoreCase)) {
-        $blockedSlices++
+    if (-not (Test-NoReparsePointUnderBase -CandidateFull $candidateFull -BaseFull $baseFull)) {
+        $blockedPaths++
         continue
     }
 
@@ -115,7 +156,10 @@ $skippedCount = 0
 foreach ($rel in $refSet) {
     $winRel = $rel -replace '/', '\'
     $fullRef = [IO.Path]::GetFullPath((Join-Path $baseFull $winRel))
-    if (-not $fullRef.StartsWith($baseFull, [StringComparison]::OrdinalIgnoreCase)) { continue }
+    if (-not (Test-NoReparsePointUnderBase -CandidateFull $fullRef -BaseFull $baseFull)) {
+        $blockedPaths++
+        continue
+    }
     if (Test-Path -LiteralPath $fullRef -PathType Leaf) {
         $refRaw = ([IO.File]::ReadAllText($fullRef, [Text.Encoding]::UTF8) -replace "`r`n", "`n").TrimEnd()
         $refLines = ($refRaw -split "`n").Count
@@ -151,7 +195,6 @@ foreach ($sl in $sliceList) {
 
 $packed = ($sb.ToString() -replace "`r`n", "`n").TrimEnd() + "`n"
 
-# 粗略估算 Token（仅作本地参考）
 $nonAsciiCount = ([regex]::Matches($packed, '[^\x00-\x7F]')).Count
 $asciiCount = $packed.Length - $nonAsciiCount
 $estTokens = [int][Math]::Ceiling($nonAsciiCount * 1.2 + $asciiCount / 4.0)
@@ -164,8 +207,8 @@ if ($outFile) {
     [IO.File]::WriteAllText($outFile, $packed, $utf8NoBom)
     Write-Host "[成功] 已将接力提示词打包写入: $outFile" -ForegroundColor Green
     Write-Host "       统计: $($packed.Length) 字符 | 粗略估算约 $estTokens tokens | 内联产出 $inlinedCount 个 | 代码切片 $sliceCount 处 | 跳过大文件 $skippedCount 个" -ForegroundColor DarkGray
-    if ($blockedSlices -gt 0) {
-        Write-Host "[安全] 已拦截 $blockedSlices 个越界或绝对路径引用。" -ForegroundColor Yellow
+    if ($blockedPaths -gt 0) {
+        Write-Host "[安全] 已拦截 $blockedPaths 个越界、重解析点或绝对路径引用。" -ForegroundColor Yellow
     }
     if ($packed.Length -gt $budget) {
         Write-Host "[提示] 当前打包共 $($packed.Length) 字符（粗略估算约 $estTokens tokens），已超过预设预算 $budget 字符，建议缩小代码切片范围或把长文移到 outputs/。" -ForegroundColor Yellow
@@ -195,8 +238,8 @@ if ($clipOk) {
     Write-Host "[提示] 未能写入剪贴板，请使用 --out 参数输出到文件后手动复制。" -ForegroundColor Yellow
 }
 
-if ($blockedSlices -gt 0) {
-    Write-Host "[安全] 已拦截 $blockedSlices 个越界或绝对路径引用。" -ForegroundColor Yellow
+if ($blockedPaths -gt 0) {
+    Write-Host "[安全] 已拦截 $blockedPaths 个越界、重解析点或绝对路径引用。" -ForegroundColor Yellow
 }
 if ($packed.Length -gt $budget) {
     Write-Host "[提示] 当前打包共 $($packed.Length) 字符（粗略估算约 $estTokens tokens），已超过预设预算 $budget 字符，建议缩小代码切片范围或把长文移到 outputs/。" -ForegroundColor Yellow

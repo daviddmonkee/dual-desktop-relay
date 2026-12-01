@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "RELAY_SELF=%~f0"
 set "RELAY_DIR=%~dp0"
@@ -97,6 +97,7 @@ function Parse-ValidHandoff {
     }
 
     if ([string]::IsNullOrWhiteSpace($normalized)) { return $null }
+    if ($normalized -match '================\s*GEMINI\.md\s*================') { return $null }
     $checkLines = $normalized -split "`n"
 
     if ($checkLines[0] -notmatch '^\s*#\s*(环境与任务回执|HANDOFF)') {
@@ -125,20 +126,26 @@ function Invoke-OptionalGitCommit {
     param([string]$RepoDir)
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return }
     Push-Location $RepoDir
+    $prevErr = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     try {
         $inRepo = & git rev-parse --is-inside-work-tree 2>$null
         if ($LASTEXITCODE -ne 0 -or $inRepo -ne "true") { return }
         $statusLine = & git status --porcelain -- HANDOFF.md 2>$null
         if ([string]::IsNullOrWhiteSpace(($statusLine | Out-String))) { return }
-        & git add -- HANDOFF.md | Out-Null
+        $wasStaged = -not [string]::IsNullOrWhiteSpace(((& git diff --cached --name-only -- HANDOFF.md 2>$null) | Out-String))
+        & git add -- HANDOFF.md 2>$null | Out-Null
         if ($LASTEXITCODE -eq 0) {
             $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-            & git commit --only -m "chore(relay): update handoff snapshot ($ts)" -- HANDOFF.md | Out-Null
+            & git commit --only -m "chore(relay): update handoff snapshot ($ts)" -- HANDOFF.md 2>$null | Out-Null
             if ($LASTEXITCODE -eq 0) {
                 Write-Host "[$($ts.Substring(11))] [Git] 已仅提交 HANDOFF.md 快照。" -ForegroundColor Green
+            } elseif (-not $wasStaged) {
+                & git reset -q HEAD -- HANDOFF.md 2>$null | Out-Null
             }
         }
     } finally {
+        $ErrorActionPreference = $prevErr
         Pop-Location
     }
 }
@@ -181,11 +188,11 @@ while ($maxPolls -le 0 -or $pollCount -lt $maxPolls) {
         Copy-Item -LiteralPath $handoffPath -Destination $backupPath -Force
         New-Item -ItemType Directory -Force -Path $historyDir | Out-Null
         $stamp = Get-Date -Format "yyyyMMdd-HHmmss-fff"
-        $histPath = Join-Path $historyDir "$stamp-HANDOFF.md"
         $suffix = 1
+        $histPath = Join-Path $historyDir ("{0}-{1:D3}-HANDOFF.md" -f $stamp, $suffix)
         while (Test-Path -LiteralPath $histPath) {
-            $histPath = Join-Path $historyDir "$stamp-$suffix-HANDOFF.md"
             $suffix++
+            $histPath = Join-Path $historyDir ("{0}-{1:D3}-HANDOFF.md" -f $stamp, $suffix)
         }
         Copy-Item -LiteralPath $handoffPath -Destination $histPath -Force
         $allHist = Get-ChildItem -LiteralPath $historyDir -Filter "*-HANDOFF.md" -File | Sort-Object Name -Descending

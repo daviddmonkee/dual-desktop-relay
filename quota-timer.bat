@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "RELAY_SELF=%~f0"
 set "RELAY_DIR=%~dp0"
@@ -64,7 +64,7 @@ function Start-Cooldown {
 
 function Show-CooldownStatus {
     if (-not (Test-Path -LiteralPath $quotaFile)) {
-        Write-Host "[状态] 当前没有冷却记录，Antigravity 可正常使用。" -ForegroundColor Green
+        Write-Host "[状态] 当前没有本地冷却记录（实际配额状态以 Antigravity 客户端为准）。" -ForegroundColor Green
         return
     }
     $data = ([IO.File]::ReadAllText($quotaFile, [Text.Encoding]::UTF8)) | ConvertFrom-Json

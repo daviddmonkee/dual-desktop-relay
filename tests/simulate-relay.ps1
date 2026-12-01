@@ -30,7 +30,7 @@ function Test-Case {
         [string]$Name,
         [scriptblock]$Body
     )
-    Write-Host "[$Index/15] $Name ..." -NoNewline
+    Write-Host "[$Index/18] $Name ..." -NoNewline
     & $Body
     Write-Host " PASS" -ForegroundColor Green
 }
@@ -217,7 +217,7 @@ try {
     # 6. 模拟超过 80 行触发警告提示
     Test-Case 6 "模拟超 80 行回执写回触发精简提醒" {
         $longFile = Join-Path $testRoot "long clip.txt"
-        $longLines = @("# 环境与任务回执 (HANDOFF)") + (1..84 | ForEach-Object { "- 冗余条目 $_" })
+        $longLines = @("# 环境与任务回执 (HANDOFF)", "- **当前总目标**：超长提醒测试") + (1..83 | ForEach-Object { "- 冗余条目 $_" })
         [IO.File]::WriteAllText($longFile, ($longLines -join "`n"), $utf8NoBom)
         Push-Location $testRoot
         try {
@@ -509,7 +509,7 @@ try {
         Push-Location $testRoot
         try {
             $st0 = (& cmd.exe /c "quota-timer.bat status --no-pause" 2>&1 | Out-String)
-            Assert-True ($LASTEXITCODE -eq 0 -and $st0 -match "没有冷却记录") "初始状态检测异常: $st0"
+            Assert-True ($LASTEXITCODE -eq 0 -and $st0 -match "没有本地冷却记录") "初始状态检测异常: $st0"
 
             & cmd.exe /c "quota-timer.bat start --hours 5 --no-pause" | Out-Null
             Assert-True ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $quotaJson)) "start 未生成 .relay-quota.json"
@@ -525,14 +525,80 @@ try {
             Assert-True ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $quotaJson)) "clear 未删除 .relay-quota.json"
 
             $st3 = (& cmd.exe /c "quota-timer.bat status --no-pause" 2>&1 | Out-String)
-            Assert-True ($LASTEXITCODE -eq 0 -and $st3 -match "没有冷却记录") "clear 后状态异常: $st3"
+            Assert-True ($LASTEXITCODE -eq 0 -and $st3 -match "没有本地冷却记录") "clear 后状态异常: $st3"
         } finally {
             Pop-Location
         }
     }
 
+    # 16. 回归测试：拦截 pack-prompt 输出回流 save-handoff 与拦截空参数 --from
+    Test-Case 16 "回归测试：save-handoff 拦截打包提示词误写回与缺值参数" {
+        $handoffPath = Join-Path $testRoot "HANDOFF.md"
+        [IO.File]::WriteAllText($handoffPath, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：KEEP_BEFORE_PACK_GUARD`n", $utf8NoBom)
+
+        $packedSample = Join-Path $testRoot "packed sample.txt"
+        & cmd.exe /c "pushd `"$testRoot`" && pack-prompt.bat --out `"$packedSample`" --no-pause && popd" | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) "生成打包样本失败"
+
+        Push-Location $testRoot
+        try {
+            & cmd.exe /c "save-handoff.bat --from `"$packedSample`" --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -ne 0) "save-handoff 未拦截打包提示词内容"
+
+            & cmd.exe /c "save-handoff.bat --from --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -ne 0) "save-handoff 未拦截缺值的 --from 参数"
+        } finally {
+            Pop-Location
+        }
+        $afterGuard = [IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8)
+        Assert-True ($afterGuard -match "KEEP_BEFORE_PACK_GUARD") "拦截失败导致 HANDOFF.md 被破坏"
+    }
+
+    # 17. 回归测试：仅有 .handoff.bak 时 rollback-handoff --latest 不覆盖原备份
+    Test-Case 17 "回归测试：仅有 .handoff.bak 时回滚先读后备不自毁" {
+        $histDir = Join-Path $testRoot ".handoff-history"
+        if (Test-Path -LiteralPath $histDir) { Remove-Item -LiteralPath $histDir -Recurse -Force }
+        $handoffPath = Join-Path $testRoot "HANDOFF.md"
+        $bakPath = Join-Path $testRoot ".handoff.bak"
+        [IO.File]::WriteAllText($handoffPath, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：CURRENT_BROKEN_VER`n", $utf8NoBom)
+        [IO.File]::WriteAllText($bakPath, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：GOOD_BAK_VER`n", $utf8NoBom)
+
+        Push-Location $testRoot
+        try {
+            & cmd.exe /c "rollback-handoff.bat --latest --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "仅靠 .handoff.bak 回滚失败"
+        } finally {
+            Pop-Location
+        }
+
+        $restoredHandoff = [IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8)
+        $swappedBak = [IO.File]::ReadAllText($bakPath, [Text.Encoding]::UTF8)
+        Assert-True ($restoredHandoff -match "GOOD_BAK_VER") "rollback-handoff 自我覆盖，未恢复 GOOD_BAK_VER"
+        Assert-True ($swappedBak -match "CURRENT_BROKEN_VER") "回滚后 .handoff.bak 未保留回滚前的 CURRENT_BROKEN_VER"
+    }
+
+    # 18. 回归测试：非 Git 目录执行 save-handoff --git-commit 优雅降级返回 0
+    Test-Case 18 "回归测试：非 Git 目录 --git-commit 优雅跳过不抛异常" {
+        $nonGitDir = Join-Path $sandboxDir "non-git 测试"
+        New-Item -ItemType Directory -Force -Path $nonGitDir | Out-Null
+        Copy-Item (Join-Path $repoRoot "save-handoff.bat") $nonGitDir
+        $ngInput = Join-Path $nonGitDir "ng input.txt"
+        [IO.File]::WriteAllText($ngInput, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：NON_GIT_OK`n", $utf8NoBom)
+
+        Push-Location $nonGitDir
+        try {
+            $ngOut = (& cmd.exe /c "save-handoff.bat --from `"$ngInput`" --git-commit --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0) "非 Git 目录 --git-commit 异常退出 $LASTEXITCODE : $ngOut"
+        } finally {
+            Pop-Location
+        }
+        $ngSaved = [IO.File]::ReadAllText((Join-Path $nonGitDir "HANDOFF.md"), [Text.Encoding]::UTF8)
+        Assert-True ($ngSaved -match "NON_GIT_OK") "非 Git 目录写回失败"
+        Assert-True ($ngOut -match "不是 Git 仓库") "未打印友好的非 Git 仓库跳过提示: $ngOut"
+    }
+
     Write-Host ""
-    Write-Host "[ALL 15 SIMULATION TESTS PASSED]" -ForegroundColor Green
+    Write-Host "[ALL 18 SIMULATION TESTS PASSED]" -ForegroundColor Green
     exit 0
 }
 finally {

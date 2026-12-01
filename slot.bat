@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "RELAY_SELF=%~f0"
 set "RELAY_DIR=%~dp0"
@@ -56,7 +56,9 @@ function Assert-SlotName {
 function Get-CurrentSlotName {
     if (Test-Path -LiteralPath $currentMarker) {
         $n = ([IO.File]::ReadAllText($currentMarker, [Text.Encoding]::UTF8)).Trim()
-        if (-not [string]::IsNullOrWhiteSpace($n)) { return $n }
+        if (-not [string]::IsNullOrWhiteSpace($n) -and $n -match '^[\w\-\u4e00-\u9fa5]+$') {
+            return $n
+        }
     }
     return "default"
 }
@@ -139,7 +141,7 @@ function Use-Slot {
 - **已完成事项**：
   - [x] 创建任务槽位 [$Name]
 - **涉及关键文件**：
-  - `HANDOFF.md` — 当前槽位状态快照
+  - ``HANDOFF.md`` — 当前槽位状态快照
 - **当前卡点与避坑**：无
 - **下一步要做的事**：填写该分支任务的第一个执行动作。
 "@

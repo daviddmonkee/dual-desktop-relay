@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "RELAY_SELF=%~f0"
 set "RELAY_DIR=%~dp0"
@@ -31,7 +31,11 @@ foreach ($match in [regex]::Matches($rawArgs, '"([^"]*)"|(\S+)')) {
 $fromFile = $null
 $gitCommit = $false
 for ($i = 0; $i -lt $tokens.Count; $i++) {
-    if ($tokens[$i] -eq "--from" -and ($i + 1) -lt $tokens.Count) {
+    if ($tokens[$i] -eq "--from") {
+        if (($i + 1) -ge $tokens.Count -or $tokens[$i + 1] -match '^--') {
+            Write-Host "[错误] --from 参数缺少输入文件路径。" -ForegroundColor Red
+            exit 1
+        }
         $fromFile = $tokens[$i + 1]
         $i++
     } elseif ($tokens[$i] -eq "--git-commit") {
@@ -78,8 +82,12 @@ if ([string]::IsNullOrWhiteSpace($normalized)) {
     exit 1
 }
 
-if ($normalized -notmatch '(?i)(#\s*环境与任务回执|HANDOFF)') {
-    Write-Host '[错误] 读取内容不像有效的 HANDOFF 回执（缺少 # 环境与任务回执 或 HANDOFF 标记），已取消写入。' -ForegroundColor Red
+$checkLines = $normalized -split "`n"
+$hasHeader = ($checkLines[0] -match '^\s*#\s*(环境与任务回执|HANDOFF)')
+$isPackedPrompt = ($normalized -match '================\s*GEMINI\.md\s*================')
+$hasField = ($normalized -match '(最后执行端|更新时间|当前总目标|已完成事项|涉及关键文件|当前卡点|下一步要做的事|Last Agent|Updated|Current Goal|Next Step)')
+if (-not $hasHeader -or $isPackedPrompt -or -not $hasField) {
+    Write-Host '[错误] 读取内容不是有效的 HANDOFF 回执（需以 # 环境与任务回执 或 # HANDOFF 开头且包含标准字段），已取消写入。' -ForegroundColor Red
     exit 1
 }
 
@@ -91,11 +99,11 @@ if (Test-Path -LiteralPath $handoffPath) {
     Copy-Item -LiteralPath $handoffPath -Destination $backupPath -Force
     New-Item -ItemType Directory -Force -Path $historyDir | Out-Null
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss-fff"
-    $histPath = Join-Path $historyDir "$stamp-HANDOFF.md"
     $suffix = 1
+    $histPath = Join-Path $historyDir ("{0}-{1:D3}-HANDOFF.md" -f $stamp, $suffix)
     while (Test-Path -LiteralPath $histPath) {
-        $histPath = Join-Path $historyDir "$stamp-$suffix-HANDOFF.md"
         $suffix++
+        $histPath = Join-Path $historyDir ("{0}-{1:D3}-HANDOFF.md" -f $stamp, $suffix)
     }
     Copy-Item -LiteralPath $handoffPath -Destination $histPath -Force
     $allHist = Get-ChildItem -LiteralPath $historyDir -Filter "*-HANDOFF.md" -File | Sort-Object Name -Descending
@@ -120,6 +128,8 @@ if ($gitCommit) {
         Write-Host "[提示] 未检测到 git 命令，已跳过 --git-commit。" -ForegroundColor Yellow
     } else {
         Push-Location $baseDir
+        $prevErr = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         try {
             $inRepo = & git rev-parse --is-inside-work-tree 2>$null
             if ($LASTEXITCODE -ne 0 -or $inRepo -ne "true") {
@@ -129,14 +139,18 @@ if ($gitCommit) {
                 if ([string]::IsNullOrWhiteSpace(($statusLine | Out-String))) {
                     Write-Host "[Git] HANDOFF.md 内容无变化，无需提交。" -ForegroundColor DarkGray
                 } else {
-                    & git add -- HANDOFF.md | Out-Null
+                    $wasStaged = -not [string]::IsNullOrWhiteSpace(((& git diff --cached --name-only -- HANDOFF.md 2>$null) | Out-String))
+                    & git add -- HANDOFF.md 2>$null | Out-Null
                     if ($LASTEXITCODE -eq 0) {
                         $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-                        & git commit --only -m "chore(relay): update handoff snapshot ($ts)" -- HANDOFF.md | Out-Null
+                        & git commit --only -m "chore(relay): update handoff snapshot ($ts)" -- HANDOFF.md 2>$null | Out-Null
                         if ($LASTEXITCODE -eq 0) {
                             Write-Host "[Git] 已仅提交 HANDOFF.md 快照，不影响工作区其他改动。" -ForegroundColor Green
                         } else {
-                            Write-Host "[提示] git commit 执行失败，请检查仓库配置（HANDOFF.md 已正常写入）。" -ForegroundColor Yellow
+                            if (-not $wasStaged) {
+                                & git reset -q HEAD -- HANDOFF.md 2>$null | Out-Null
+                            }
+                            Write-Host "[提示] git commit 执行失败，已回退暂存状态（HANDOFF.md 已正常写入）。" -ForegroundColor Yellow
                         }
                     } else {
                         Write-Host "[提示] git add HANDOFF.md 失败（HANDOFF.md 已正常写入）。" -ForegroundColor Yellow
@@ -144,6 +158,7 @@ if ($gitCommit) {
                 }
             }
         } finally {
+            $ErrorActionPreference = $prevErr
             Pop-Location
         }
     }

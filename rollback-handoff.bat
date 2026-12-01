@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "RELAY_SELF=%~f0"
 set "RELAY_DIR=%~dp0"
@@ -72,10 +72,11 @@ function Show-HistoryList {
 
 function Restore-Snapshot {
     param([string]$SourceFile, [string]$Label)
+    # 先读取源快照内容到内存，避免当 SourceFile 就是 .handoff.bak 时被下方备份动作覆盖
+    $raw = ([IO.File]::ReadAllText($SourceFile, [Text.Encoding]::UTF8) -replace "`r`n", "`n").TrimEnd() + "`n"
     if (Test-Path -LiteralPath $handoffPath) {
         Copy-Item -LiteralPath $handoffPath -Destination $backupPath -Force
     }
-    $raw = ([IO.File]::ReadAllText($SourceFile, [Text.Encoding]::UTF8) -replace "`r`n", "`n").TrimEnd() + "`n"
     [IO.File]::WriteAllText($handoffPath, $raw, $utf8NoBom)
     Write-Host "[成功] 已回滚 HANDOFF.md 至 $Label（回滚前版本已备份到 .handoff.bak）。" -ForegroundColor Green
 }

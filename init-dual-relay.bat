@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "RELAY_SELF=%~f0"
 set "RELAY_DIR=%~dp0"
@@ -103,10 +103,10 @@ $handoffMd = @"
 - **更新时间**：$nowStr
 - **当前总目标**：在此填写当前正在推进的核心任务
 - **已完成事项**：
-  - [x] 部署 `dual-desktop-relay` 双端共享底座与交接契约
+  - [x] 部署 ``dual-desktop-relay`` 双端共享底座与交接契约
 - **涉及关键文件**：
-  - `GEMINI.md` — 双端共享协议与回执规范
-  - `.agents/skills/dual-relay/SKILL.md` — Antigravity 交接技能
+  - ``GEMINI.md`` — 双端共享协议与回执规范
+  - ``.agents/skills/dual-relay/SKILL.md`` — Antigravity 交接技能
 - **当前卡点与避坑**：无
 - **下一步要做的事**：填写第一阶段的具体执行动作。
 "@

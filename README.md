@@ -11,9 +11,9 @@
 
 ## 合规与使用边界（技术事实说明）
 
-本项目本质上是一套 **Markdown 交接约定 + 离线文本辅助脚本**，严格遵守 Google Antigravity 与 Gemini 的官方用户条款：
+本项目是一套 **Markdown 交接约定 + 离线文本辅助脚本**，围绕官方客户端既有能力组织工作流：
 
-* **仅读写本地目录与系统剪贴板**：所有 `.bat` 脚本只在项目文件夹内读写 Markdown / JSON 文本及剪贴板，**不发起任何网络请求**。
+* **仅读写本地目录与系统剪贴板**：脚本本身**不主动发起任何网络请求**（注意避免给 `--from` / `--out` 传入外部网络共享路径，并避免将敏感密钥或凭据写入待打包的代码切片或 `outputs/` 文件）。
 * **不触碰客户端与账号**：不读取浏览器 Cookie、账号凭据、本地应用进程或私有接口，不模拟鼠标点击，也不做多账号切号或任何绕过风控/限流的操作。
 * **如何减少额度浪费**：靠的是最直接的工程分工与上下文瘦身——把不需要改本地文件的方案讨论、代码审阅和长文草稿分流给 Gemini 消费端；交接时通过精确行号切片只带出需要的几十行代码，避免每次恢复对话都整文件盲读。
 
@@ -76,7 +76,7 @@ dual-desktop-relay/
 ├── outputs/                               # 超过 100 行的方案、草稿或报告放这里
 │   └── .gitkeep
 ├── tests/
-│   └── simulate-relay.ps1                 # 15 项端到端本地模拟测试套件
+│   └── simulate-relay.ps1                 # 18 项端到端本地模拟测试套件
 ├── .github/workflows/ci.yml               # GitHub Actions Windows 自动模拟测试
 ├── .gitattributes                         # 强制 .bat 保持 CRLF，文档保持 LF
 ├── .gitignore
@@ -127,7 +127,7 @@ dual-desktop-relay/
 
 ## 本地模拟测试
 
-仓库内置了 **15 项端到端模拟测试**（覆盖编码/CRLF 体检、含空格中文路径初始化、`--force` 重置、防误覆盖、非法剪贴板拦截、围栏剥离与备份、超 80 行提醒、`watch-handoff.bat` 自动监听闭环、`pack-prompt.bat` 打包与大文件保护、`slot.bat` 多槽位防串台、`rollback-handoff.bat` 历史回滚、`--git-commit` 隔离提交、精确行号切片与防路径穿越、Token 预算提醒以及 `quota-timer.bat` 本地计时生命周期），全部在系统临时目录执行并自动清理，不会污染仓库或剪贴板：
+仓库内置了 **18 项端到端模拟测试**（覆盖编码/CRLF 体检、含空格中文路径初始化、`--force` 重置、防误覆盖、非法剪贴板与打包提示词回流拦截、围栏剥离与备份、超 80 行提醒、`watch-handoff.bat` 自动监听闭环、`pack-prompt.bat` 打包与大文件保护、`slot.bat` 多槽位防串台、`rollback-handoff.bat` 历史回滚与唯一备份防自毁、`--git-commit` 隔离提交与非 Git 目录降级、精确行号切片与重解析点/路径穿越防护、Token 预算提醒以及 `quota-timer.bat` 本地计时生命周期），全部在系统临时目录执行并自动清理：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\simulate-relay.ps1

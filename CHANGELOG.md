@@ -1,5 +1,19 @@
 # Changelog
 
+## [v0.3.1] - 2026-12-01
+
+### Fixed
+- `rollback-handoff.bat`: 修复仅剩 `.handoff.bak` 时回滚前先覆盖自身备份导致恢复内容丢失的问题（改为先读入内存再备份）。
+- `save-handoff.bat` / `watch-handoff.bat`:
+  - 加强回执校验：必须以 `# 环境与任务回执` 或 `# HANDOFF` 开头、包含标准字段且拒绝 `pack-prompt.bat` 打包分隔符，防止误写打包提示词；
+  - 历史快照采用 3 位递增序号保证同毫秒排序准确；
+  - 修复非 Git 目录下 `--git-commit` 因 `ErrorActionPreference = "Stop"` 跳过提示的异常，并在 `git commit` 失败时清理残留暂存；
+  - 拦截 `--from` 缺值。
+- `pack-prompt.bat`: 新增重解析点（Symlink / Junction）路径穿越检查、`outputs/` 支持含空格与大小写 `.md` 且不误截 `.md.bak`、行号/预算安全解析与 `--out` 缺值拦截。
+- `slot.bat`: 读取 `.handoff-slots\.current` 增加槽位名合法性校验防止越界，并保留初始化模板中的 Markdown 反引号。
+- `init-dual-relay.bat` & 全量 `.bat`: 统一启用 `setlocal DisableDelayedExpansion` 防止 `!` 延迟扩展，修正初始化模板中的反引号与 `quota-timer.bat` 状态文案。
+- `tests/simulate-relay.ps1`: 扩充至 18 项（新增 3 项回归测试），并同步更新中英文 README 合规边界说明。
+
 ## [v0.3.0] - 2026-12-01
 
 ### Added
