@@ -1,0 +1,165 @@
+@echo off
+setlocal
+chcp 65001 >nul
+set "RELAY_SELF=%~f0"
+set "RELAY_DIR=%~dp0"
+set "RELAY_ARGS=%*"
+set "NO_PAUSE=0"
+for %%A in (%*) do if /i "%%~A"=="--no-pause" set "NO_PAUSE=1"
+
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $s=[IO.File]::ReadAllText($env:RELAY_SELF,[Text.Encoding]::UTF8); $m='###PS_'+'BEGIN###'; $code=$s.Substring($s.IndexOf($m)+$m.Length); & ([ScriptBlock]::Create($code))"
+set "EXIT_CODE=%ERRORLEVEL%"
+
+if "%NO_PAUSE%"=="0" pause
+exit /b %EXIT_CODE%
+
+###PS_BEGIN###
+$ErrorActionPreference = "Stop"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$baseDir = $env:RELAY_DIR
+$rawArgs = if ($env:RELAY_ARGS) { $env:RELAY_ARGS } else { "" }
+$force = ($rawArgs -match '(^|\s)--force(\s|$)')
+
+$skillDir = Join-Path $baseDir ".agents\skills\dual-relay"
+$outDir = Join-Path $baseDir "outputs"
+
+New-Item -ItemType Directory -Force -Path $skillDir | Out-Null
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+$geminiMd = @'
+# 双端共享底座与交接契约 (Boot Protocol)
+
+你正在参与一个双端接力工作流：
+- **A 端（Antigravity 桌面端）**：具备本地项目目录的读写权限。
+- **B 端（Gemini 桌面端或网页版）**：通过 Google Drive 只读同步或用户手动上传获取上下文，没有本地文件写入权限。
+
+为保证切换客户端时不丢失上下文，每次会话请遵守以下约定：
+
+## 1. 开工先看 `HANDOFF.md`
+- 收到新任务或接力指令时，第一步先读取根目录 `HANDOFF.md`，确认当前目标、已完成事项、关键文件和避坑记录。
+- 需要查看具体细节时，再按 `HANDOFF.md` 里列出的路径去读 `outputs/` 下的文件，不要凭空猜测历史进度。
+
+## 2. 长内容放进 `outputs/`
+- 超过 100 行的方案、代码草稿、调研笔记或阶段总结，不要直接塞进 `HANDOFF.md`。
+- 请单独保存到 `outputs/YYYYMMDD-主题.md`（如果在无本地写权限的 Gemini 端，请输出完整正文让用户保存），`HANDOFF.md` 里只保留文件路径和一句简短摘要。
+
+## 3. 串行操作，避免同时改文件
+- 不要在两端同时修改同一个文件。在 Windows 下并行写入容易触发文件锁或 Google Drive 同步冲突。
+- 切换客户端前，先确认当前端已经停止输出并完成保存。
+
+## 4. 交接回执格式（不超过 80 行，每次覆盖写）
+- **如果你是 Antigravity 桌面端**：收到“交接 / 限流 / 保存进度”等指令时，直接覆盖更新根目录的 `HANDOFF.md`。
+- **如果你是 Gemini 桌面端或网页版**：本轮告一段落、准备切回 Antigravity 时，必须在回复末尾附带一段完整的 `HANDOFF.md` Markdown 代码块，方便用户复制后通过 `save-handoff.bat` 或手动粘贴写回本地。
+
+统一格式如下：
+
+```markdown
+# 环境与任务回执 (HANDOFF)
+- **最后执行端**：Gemini 桌面端 / 网页版
+- **更新时间**：YYYY-MM-DD HH:MM
+- **当前总目标**：一句话说明正在推进的事情
+- **已完成事项**：
+  - [x] 具体完成项（长产出路径：`outputs/xxx.md`）
+- **涉及关键文件**：
+  - `path/to/file` — 简述作用或改动点
+- **当前卡点与避坑**：已踩过的坑、环境限制或还没定下来的边界
+- **下一步要做的事**：下一端接手后直接要做的第一件事
+```
+'@
+
+$skillMd = @'
+---
+name: dual-relay
+description: 当用户提到“交接”、“切客户端”、“额度不够”、“限流”、“保存进度”或“接着上次做”时触发，用于在 Antigravity 与 Gemini 桌面端/网页版之间同步任务状态。
+---
+
+# 双端接力执行规范 (Dual-Relay Skill)
+
+## 场景 A：从 Antigravity 交给 Gemini（桌面端或网页版）
+当用户要求保存进度、切换客户端，或提到 5 小时配额即将耗尽时，按以下顺序执行：
+
+1. **整理当前进展**：梳理本轮修改过的文件、已经确认的结论和还没做完的步骤；如果有超过 100 行的方案或长草稿，先单独保存到 `outputs/YYYYMMDD-主题.md`。
+2. **覆盖更新 `HANDOFF.md`**：直接覆写根目录的 `HANDOFF.md`（总行数控制在 80 行以内，保留所有标准字段，`最后执行端` 填 `Antigravity 桌面端`）。
+3. **附上唤醒口令**：在回复末尾输出下面这段固定格式的提示词代码块，方便用户直接复制粘贴到 `Alt + Space` 呼出的 Gemini 桌面端或 Gemini 网页版中：
+
+```text
+请通过 @Google Drive 读取共享项目目录中的 `GEMINI.md` 和 `HANDOFF.md`（如果回执里提到了 `outputs/` 下的文件，也一并读取；如果没有挂载 Drive，我将直接上传这两个文件）。请按 `GEMINI.md` 的约定，从 `HANDOFF.md` 的“下一步要做的事”接着推进。本轮结束时，请在回复最后附带一份更新后的完整 `HANDOFF.md` Markdown 代码块，方便我写回本地。
+```
+
+## 场景 B：从 Gemini 切回 Antigravity
+当用户表示“回执已更新，继续”或类似指令时：
+1. 先读取根目录最新的 `HANDOFF.md` 以及其中引用的 `outputs/` 文件。
+2. 用 2 到 3 句话向用户复述当前接管的进度和接下来要做的事，确认清楚后直接继续执行。
+'@
+
+$nowStr = Get-Date -Format "yyyy-MM-dd HH:mm"
+$handoffMd = @"
+# 环境与任务回执 (HANDOFF)
+- **最后执行端**：初始化脚本
+- **更新时间**：$nowStr
+- **当前总目标**：在此填写当前正在推进的核心任务
+- **已完成事项**：
+  - [x] 部署 `dual-desktop-relay` 双端共享底座与交接契约
+- **涉及关键文件**：
+  - `GEMINI.md` — 双端共享协议与回执规范
+  - `.agents/skills/dual-relay/SKILL.md` — Antigravity 交接技能
+- **当前卡点与避坑**：无
+- **下一步要做的事**：填写第一阶段的具体执行动作。
+"@
+
+$desktopPrompt = '请通过 @Google Drive 读取共享项目目录中的 `GEMINI.md` 和 `HANDOFF.md`（如果回执里提到了 `outputs/` 下的文件，也一并读取；如果没有挂载 Drive，我将直接上传这两个文件）。请按 `GEMINI.md` 的约定，从 `HANDOFF.md` 的“下一步要做的事”接着推进。本轮结束时，请在回复最后附带一份更新后的完整 `HANDOFF.md` Markdown 代码块，方便我写回本地。'
+
+function Write-ManagedFile {
+    param(
+        [string]$RelPath,
+        [string]$Content,
+        [bool]$ForceWrite
+    )
+    $fullPath = Join-Path $baseDir $RelPath
+    $exists = Test-Path -LiteralPath $fullPath
+    if ($exists -and -not $ForceWrite) {
+        Write-Host "[已跳过，文件已存在] $RelPath" -ForegroundColor DarkGray
+        return
+    }
+    $normalized = ($Content -replace "`r`n", "`n").TrimEnd() + "`n"
+    [IO.File]::WriteAllText($fullPath, $normalized, $utf8NoBom)
+    if ($exists) {
+        Write-Host "[已覆盖] $RelPath" -ForegroundColor Yellow
+    } else {
+        Write-Host "[已创建] $RelPath" -ForegroundColor Green
+    }
+}
+
+Write-Host "目标目录: $baseDir" -ForegroundColor Cyan
+Write-ManagedFile -RelPath "GEMINI.md" -Content $geminiMd -ForceWrite $force
+Write-ManagedFile -RelPath ".agents\skills\dual-relay\SKILL.md" -Content $skillMd -ForceWrite $force
+Write-ManagedFile -RelPath "HANDOFF.md" -Content $handoffMd -ForceWrite $force
+
+$gitkeepPath = Join-Path $outDir ".gitkeep"
+if (-not (Test-Path -LiteralPath $gitkeepPath)) {
+    [IO.File]::WriteAllText($gitkeepPath, "", $utf8NoBom)
+    Write-Host "[已创建] outputs\.gitkeep" -ForegroundColor Green
+}
+
+$clipCopied = $false
+for ($tryIdx = 0; $tryIdx -lt 2 -and -not $clipCopied; $tryIdx++) {
+    try {
+        Set-Clipboard -Value $desktopPrompt
+        $clipCopied = $true
+    } catch {
+        Start-Sleep -Milliseconds 150
+    }
+}
+
+Write-Host ""
+Write-Host "==========================================" -ForegroundColor Green
+Write-Host "  Dual Desktop Relay 初始化完成" -ForegroundColor Green
+Write-Host "==========================================" -ForegroundColor Green
+Write-Host "1. Antigravity 端：直接打开当前目录即可自动识别规则。"
+if ($clipCopied) {
+    Write-Host "2. Gemini 端：唤醒口令已复制到剪贴板！" -ForegroundColor Yellow
+    Write-Host "   按 Alt + Space 呼出 Gemini 桌面端（或打开 Gemini 网页版），Ctrl + V 粘贴并关联 GEMINI.md 与 HANDOFF.md 即可。"
+} else {
+    Write-Host "2. Gemini 端：未能写入系统剪贴板，请手动复制下方唤醒口令：" -ForegroundColor Yellow
+    Write-Host $desktopPrompt
+}
