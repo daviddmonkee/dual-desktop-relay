@@ -112,7 +112,7 @@ dual-desktop-relay/
 
 * **多任务切换（`slot.bat`）**：双击打开菜单，或在终端执行 `slot.bat use feature-ui` 切换新分支任务；切走前会自动保存原槽位进度，根目录始终只保持一份当前激活的 `HANDOFF.md`。
 * **误覆盖回滚（`rollback-handoff.bat`）**：双击查看 `.handoff-history/` 里的最近 10 份快照，按序号回车即可恢复（或运行 `rollback-handoff.bat --latest` 恢复上一版）。
-* **真实对照范例**：见 [examples/](file:///./examples/) 下的 [01-antigravity-handoff.md](./examples/01-antigravity-handoff.md) 与 [02-gemini-return-handoff.md](./examples/02-gemini-return-handoff.md)。
+* **真实对照范例**：见 [examples/](./examples/) 下的 [01-antigravity-handoff.md](./examples/01-antigravity-handoff.md) 与 [02-gemini-return-handoff.md](./examples/02-gemini-return-handoff.md)。
 
 ---
 
