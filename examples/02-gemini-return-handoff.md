@@ -1,0 +1,12 @@
+# 环境与任务回执 (HANDOFF)
+- **最后执行端**：Gemini 桌面端
+- **更新时间**：2026-12-01 19:15
+- **当前总目标**：完成订单导出模块的重构并补齐异常单测
+- **已完成事项**：
+  - [x] 审阅 `outputs/20261201-export-refactor.md` 并补充 6 类边界测试样本
+  - [x] 整理完整的 CSV 转义测试用例表与期望输出（已附在回复正文，建议存入 `outputs/20261201-export-testcases.md`）
+- **涉及关键文件**：
+  - `src/services/exportService.ts` — 待补 RFC 4180 转义函数与对应单元测试
+  - `outputs/20261201-export-refactor.md` — 原方案文件（无需再改）
+- **当前卡点与避坑**：Excel 打开 UTF-8 CSV 易乱码，导出流头部需确认是否补 UTF-8 BOM；另外公式注入前缀（`=`、`+`、`-`、`@`）建议做安全转义。
+- **下一步要做的事**：在 `src/services/exportService.ts` 补上 RFC 4180 转义与防公式注入处理，编写单元测试并运行 `npm test` 验证通过。

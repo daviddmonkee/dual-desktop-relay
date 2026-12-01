@@ -29,7 +29,7 @@ function Test-Case {
         [string]$Name,
         [scriptblock]$Body
     )
-    Write-Host "[$Index/8] $Name ..." -NoNewline
+    Write-Host "[$Index/12] $Name ..." -NoNewline
     & $Body
     Write-Host " PASS" -ForegroundColor Green
 }
@@ -37,7 +37,14 @@ function Test-Case {
 try {
     # 1. 仓库编码、行尾与语法防踩坑检查
     Test-Case 1 "仓库编码、CRLF 批处理行尾与引号安全体检" {
-        $batFiles = @("init-dual-relay.bat", "save-handoff.bat", "watch-handoff.bat")
+        $batFiles = @(
+            "init-dual-relay.bat",
+            "save-handoff.bat",
+            "watch-handoff.bat",
+            "pack-prompt.bat",
+            "slot.bat",
+            "rollback-handoff.bat"
+        )
         foreach ($bat in $batFiles) {
             $p = Join-Path $repoRoot $bat
             Assert-True (Test-Path -LiteralPath $p) "缺少脚本文件: $bat"
@@ -47,7 +54,7 @@ try {
             $strippedCrlf = $raw.Replace("`r`n", "")
             Assert-True (-not $strippedCrlf.Contains("`n")) "$bat 不应混用单独的 LF 行尾"
 
-            # 检查 ###PS_BEGIN### 后的双引号语句中未混入中文弯引号（防止 PowerShell 词法误截断）
+            # 检查 ###PS_BEGIN### 后的双引号语句中未混入中文弯引号
             $psPart = $raw.Substring($raw.IndexOf("###PS_BEGIN###"))
             $psNoHere = [regex]::Replace($psPart, "(?s)@'.*?'@", "")
             foreach ($line in ($psNoHere -split "`r?`n")) {
@@ -62,6 +69,9 @@ try {
             "HANDOFF.md",
             "README.md",
             "README.en.md",
+            "CHANGELOG.md",
+            "examples\01-antigravity-handoff.md",
+            "examples\02-gemini-return-handoff.md",
             ".agents\skills\dual-relay\SKILL.md",
             ".gitattributes",
             ".gitignore"
@@ -75,9 +85,9 @@ try {
 
     # 准备含空格与中文的临时测试目录
     New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
-    Copy-Item (Join-Path $repoRoot "init-dual-relay.bat") $testRoot
-    Copy-Item (Join-Path $repoRoot "save-handoff.bat") $testRoot
-    Copy-Item (Join-Path $repoRoot "watch-handoff.bat") $testRoot
+    foreach ($bat in @("init-dual-relay.bat", "save-handoff.bat", "watch-handoff.bat", "pack-prompt.bat", "slot.bat", "rollback-handoff.bat")) {
+        Copy-Item (Join-Path $repoRoot $bat) $testRoot
+    }
 
     # 2. 含空格与中文路径初始化、幂等跳过与 --force 覆盖测试
     Test-Case 2 "含空格中文路径初始化、防误覆盖与 --force 重置" {
@@ -102,7 +112,6 @@ try {
         Assert-True ($gRepo -eq $gGen) "生成的 GEMINI.md 与仓库不一致"
         Assert-True ($sRepo -eq $sGen) "生成的 SKILL.md 与仓库不一致"
 
-        # 写入自定义内容并验证二次运行不覆盖
         $handoffPath = Join-Path $testRoot "HANDOFF.md"
         [IO.File]::WriteAllText($handoffPath, "# 环境与任务回执 (HANDOFF)`nCUSTOM_KEEP_MARKER`n", $utf8NoBom)
         Push-Location $testRoot
@@ -115,7 +124,6 @@ try {
         $afterSecond = [IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8)
         Assert-True ($afterSecond -match "CUSTOM_KEEP_MARKER") "二次运行误覆盖了已有 HANDOFF.md"
 
-        # 验证 --force 重置
         Push-Location $testRoot
         try {
             & cmd.exe /c "init-dual-relay.bat --force --no-pause" | Out-Null
@@ -227,7 +235,6 @@ try {
         [IO.File]::WriteAllText($handoffPath, "# 环境与任务回执 (HANDOFF)`nWATCH_BEFORE_MARKER`n", $utf8NoBom)
 
         $clipFile = Join-Path $testRoot "mock clipboard.txt"
-        # 基线内容（哪怕含 HANDOFF 也不应在启动时被写入）
         [IO.File]::WriteAllText($clipFile, "# 环境与任务回执 (HANDOFF)`n- **最后执行端**：启动前残留`n- **下一步要做的事**：不应写入", $utf8NoBom)
 
         $proc = Start-Process -FilePath "cmd.exe" `
@@ -240,13 +247,11 @@ try {
         $mid1 = [IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8)
         Assert-True ($mid1 -match "WATCH_BEFORE_MARKER") "启动基线被误触发写入"
 
-        # 写入仅包含单词 HANDOFF 但无结构字段的文本，确认被过滤
         [IO.File]::WriteAllText($clipFile, "今天聊一下 HANDOFF 的设计思路，不包含回执字段", $utf8NoBom)
         Start-Sleep -Milliseconds 450
         $mid2 = [IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8)
         Assert-True ($mid2 -match "WATCH_BEFORE_MARKER") "缺少结构的伪造文本误触发了写入"
 
-        # 写入合法的带围栏 Gemini 网页版回执
         $watchValid = @"
 ``````markdown
 # 环境与任务回执 (HANDOFF)
@@ -283,8 +288,166 @@ try {
         Assert-True ($finalHandoff -match "watch-handoff\.bat") "缺少关键文件引用"
     }
 
+    # 9. 模拟 pack-prompt.bat 无 Google Drive 一键打包与大文件保护
+    Test-Case 9 "模拟 pack-prompt.bat 无 Drive 打包与 300 行大文件保护" {
+        $smallPath = Join-Path $testRoot "outputs\small-note.md"
+        $hugePath = Join-Path $testRoot "outputs\huge-log.md"
+        [IO.File]::WriteAllText($smallPath, ((1..20 | ForEach-Object { "SMALL_LINE_$_" }) -join "`n") + "`n", $utf8NoBom)
+        [IO.File]::WriteAllText($hugePath, ((1..330 | ForEach-Object { "HUGE_LINE_$_" }) -join "`n") + "`n", $utf8NoBom)
+
+        $packHandoff = @"
+# 环境与任务回执 (HANDOFF)
+- **最后执行端**：Antigravity 桌面端
+- **更新时间**：2026-12-01 22:45
+- **当前总目标**：测试无 Drive 提示词打包
+- **已完成事项**：
+  - [x] 输出笔记（`outputs/small-note.md`）与长日志（`outputs/huge-log.md`）
+- **涉及关键文件**：
+  - `outputs/small-note.md` — 精简上下文
+  - `outputs/huge-log.md` — 超过 300 行的大文件
+- **当前卡点与避坑**：无
+- **下一步要做的事**：直接根据内联内容继续分析。
+"@
+        [IO.File]::WriteAllText((Join-Path $testRoot "HANDOFF.md"), ($packHandoff -replace "`r`n", "`n") + "`n", $utf8NoBom)
+
+        $outPack = Join-Path $testRoot "packed prompt.txt"
+        Push-Location $testRoot
+        try {
+            & cmd.exe /c "pack-prompt.bat --out `"$outPack`" --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "pack-prompt.bat 执行失败: $LASTEXITCODE"
+        } finally {
+            Pop-Location
+        }
+
+        Assert-True (Test-Path -LiteralPath $outPack) "未生成打包输出文件"
+        $packedTxt = [IO.File]::ReadAllText($outPack, [Text.Encoding]::UTF8)
+        Assert-True ($packedTxt -match "Boot Protocol") "打包结果缺少 GEMINI.md 内容"
+        Assert-True ($packedTxt -match "测试无 Drive 提示词打包") "打包结果缺少 HANDOFF.md 内容"
+        Assert-True ($packedTxt -match "SMALL_LINE_20") "未内联小于 300 行的 outputs/small-note.md"
+        Assert-True ($packedTxt -notmatch "HUGE_LINE_330") "错误内联了超过 300 行的大文件正文"
+        Assert-True ($packedTxt -match "超过 300 行") "缺少大文件跳过提示"
+    }
+
+    # 10. 模拟 slot.bat 多任务槽位切换与防串台
+    Test-Case 10 "模拟 slot.bat 多任务槽位切换与防串台" {
+        $handoffPath = Join-Path $testRoot "HANDOFF.md"
+        [IO.File]::WriteAllText($handoffPath, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：SLOT_DEFAULT_BODY`n", $utf8NoBom)
+
+        Push-Location $testRoot
+        try {
+            & cmd.exe /c "slot.bat use feature-ui --no-clip --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "切换到新槽位 feature-ui 失败"
+
+            $uiTxt = [IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8)
+            Assert-True ($uiTxt -match "feature-ui") "未生成 feature-ui 槽位模板"
+            [IO.File]::WriteAllText($handoffPath, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：SLOT_UI_BODY`n", $utf8NoBom)
+
+            & cmd.exe /c "slot.bat use default --no-clip --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "切回 default 槽位失败"
+            $backDefault = [IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8)
+            Assert-True ($backDefault -match "SLOT_DEFAULT_BODY") "切回 default 后数据丢失或串台"
+
+            & cmd.exe /c "slot.bat use feature-ui --no-clip --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "再次切回 feature-ui 失败"
+            $backUi = [IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8)
+            Assert-True ($backUi -match "SLOT_UI_BODY") "切回 feature-ui 后数据丢失或串台"
+
+            $listOut = (& cmd.exe /c "slot.bat list --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0) "slot.bat list 失败"
+            Assert-True ($listOut -match "default" -and $listOut -match "\*\s+feature-ui") "slot.bat list 输出缺少激活标记"
+        } finally {
+            Pop-Location
+        }
+    }
+
+    # 11. 模拟多版本历史快照与 rollback-handoff.bat 回滚
+    Test-Case 11 "模拟 .handoff-history/ 历史快照与 rollback-handoff.bat 回滚" {
+        $histDir = Join-Path $testRoot ".handoff-history"
+        if (Test-Path -LiteralPath $histDir) {
+            Remove-Item -LiteralPath $histDir -Recurse -Force
+        }
+        $handoffPath = Join-Path $testRoot "HANDOFF.md"
+        [IO.File]::WriteAllText($handoffPath, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：REV_0`n", $utf8NoBom)
+
+        foreach ($rev in @("REV_1", "REV_2", "REV_3")) {
+            Start-Sleep -Milliseconds 30
+            $f = Join-Path $testRoot "$rev.txt"
+            [IO.File]::WriteAllText($f, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：$rev`n", $utf8NoBom)
+            Push-Location $testRoot
+            try {
+                & cmd.exe /c "save-handoff.bat --from `"$f`" --no-pause" | Out-Null
+                Assert-True ($LASTEXITCODE -eq 0) "写入 $rev 失败"
+            } finally {
+                Pop-Location
+            }
+        }
+
+        Assert-True (Test-Path -LiteralPath $histDir) "未创建 .handoff-history 目录"
+        $histFiles = @(Get-ChildItem -LiteralPath $histDir -Filter "*-HANDOFF.md")
+        Assert-True ($histFiles.Count -eq 3) "历史快照数量预期为 3，实际为 $($histFiles.Count)"
+
+        Push-Location $testRoot
+        try {
+            $rbList = (& cmd.exe /c "rollback-handoff.bat --list --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0 -and $rbList -match "REV_2") "rollback-handoff.bat --list 输出异常"
+
+            # 按降序: [1]=REV_2, [2]=REV_1, [3]=REV_0
+            & cmd.exe /c "rollback-handoff.bat --index 2 --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "rollback-handoff.bat --index 2 失败"
+        } finally {
+            Pop-Location
+        }
+
+        $restored = [IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8)
+        $bakBeforeRollback = [IO.File]::ReadAllText((Join-Path $testRoot ".handoff.bak"), [Text.Encoding]::UTF8)
+        Assert-True ($restored -match "REV_1") "未回滚到预期版本 REV_1"
+        Assert-True ($bakBeforeRollback -match "REV_3") "回滚前未将 REV_3 备份到 .handoff.bak"
+    }
+
+    # 12. 模拟 --git-commit 仅提交 HANDOFF.md 不污染暂存区与脏工作区
+    Test-Case 12 "模拟 --git-commit 隔离提交 HANDOFF.md 不污染工作区" {
+        $gitDir = Join-Path $testRoot "git-iso-repo"
+        New-Item -ItemType Directory -Force -Path $gitDir | Out-Null
+        Copy-Item (Join-Path $repoRoot "save-handoff.bat") $gitDir
+
+        Push-Location $gitDir
+        try {
+            & git init -b main | Out-Null
+            & git config user.name "Relay Tester"
+            & git config user.email "tester@example.com"
+
+            [IO.File]::WriteAllText((Join-Path $gitDir "HANDOFF.md"), "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：GIT_BASE`n", $utf8NoBom)
+            [IO.File]::WriteAllText((Join-Path $gitDir "dirty.txt"), "base dirty`n", $utf8NoBom)
+            [IO.File]::WriteAllText((Join-Path $gitDir "staged.txt"), "base staged`n", $utf8NoBom)
+            & git add . | Out-Null
+            & git commit -m "chore: init test repo" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "测试 Git 仓库初始提交失败"
+
+            # 制造未暂存改动与已暂存改动
+            [IO.File]::WriteAllText((Join-Path $gitDir "dirty.txt"), "modified dirty`n", $utf8NoBom)
+            [IO.File]::WriteAllText((Join-Path $gitDir "staged.txt"), "modified staged`n", $utf8NoBom)
+            & git add staged.txt | Out-Null
+
+            $newHandoffFile = Join-Path $testRoot "git new handoff.txt"
+            [IO.File]::WriteAllText($newHandoffFile, "# 环境与任务回执 (HANDOFF)`n- **最后执行端**：Gemini 桌面端`n- **当前总目标**：GIT_COMMIT_ONLY_HANDOFF`n", $utf8NoBom)
+
+            & cmd.exe /c "save-handoff.bat --from `"$newHandoffFile`" --git-commit --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "save-handoff.bat --git-commit 失败"
+
+            $headFiles = ((& git show --name-only --pretty="" HEAD) | Out-String).Trim()
+            Assert-True ($headFiles -eq "HANDOFF.md") "HEAD 提交包含了额外文件: [$headFiles]"
+
+            $stillStaged = ((& git diff --cached --name-only) | Out-String).Trim()
+            $stillDirty = ((& git diff --name-only) | Out-String).Trim()
+            Assert-True ($stillStaged -eq "staged.txt") "暂存区 staged.txt 被误提交或丢失: [$stillStaged]"
+            Assert-True ($stillDirty -eq "dirty.txt") "工作区 dirty.txt 被误提交或丢失: [$stillDirty]"
+        } finally {
+            Pop-Location
+        }
+    }
+
     Write-Host ""
-    Write-Host "[ALL 8 SIMULATION TESTS PASSED]" -ForegroundColor Green
+    Write-Host "[ALL 12 SIMULATION TESTS PASSED]" -ForegroundColor Green
     exit 0
 }
 finally {

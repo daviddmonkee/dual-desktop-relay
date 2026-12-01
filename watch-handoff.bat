@@ -19,7 +19,6 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $baseDir = $env:RELAY_DIR
 $rawArgs = if ($env:RELAY_ARGS) { $env:RELAY_ARGS } else { "" }
 
-# 解析命令行参数
 $tokens = New-Object System.Collections.Generic.List[string]
 foreach ($match in [regex]::Matches($rawArgs, '"([^"]*)"|(\S+)')) {
     if ($match.Groups[1].Success) {
@@ -32,6 +31,7 @@ foreach ($match in [regex]::Matches($rawArgs, '"([^"]*)"|(\S+)')) {
 $watchFile = $null
 $pollMs = 800
 $maxPolls = 0
+$gitCommit = $false
 for ($i = 0; $i -lt $tokens.Count; $i++) {
     if ($tokens[$i] -eq "--watch-file" -and ($i + 1) -lt $tokens.Count) {
         $watchFile = $tokens[$i + 1]
@@ -42,6 +42,8 @@ for ($i = 0; $i -lt $tokens.Count; $i++) {
     } elseif ($tokens[$i] -eq "--max-polls" -and ($i + 1) -lt $tokens.Count) {
         $maxPolls = [int]$tokens[$i + 1]
         $i++
+    } elseif ($tokens[$i] -eq "--git-commit") {
+        $gitCommit = $true
     }
 }
 
@@ -84,7 +86,6 @@ function Parse-ValidHandoff {
     $normalized = ($RawText -replace "`r`n", "`n").Trim()
     $lines = $normalized -split "`n"
 
-    # 剥离外层 Markdown 代码围栏
     if ($lines.Count -ge 2 -and $lines[0] -match '^\s*```' -and $lines[$lines.Count - 1] -match '^\s*```\s*$') {
         $innerCount = $lines.Count - 2
         if ($innerCount -gt 0) {
@@ -98,12 +99,10 @@ function Parse-ValidHandoff {
     if ([string]::IsNullOrWhiteSpace($normalized)) { return $null }
     $checkLines = $normalized -split "`n"
 
-    # 校验首行必须为回执标题
     if ($checkLines[0] -notmatch '^\s*#\s*(环境与任务回执|HANDOFF)') {
         return $null
     }
 
-    # 校验至少包含 2 个标准结构字段，避免误触发
     $fieldPatterns = @(
         '最后执行端', '更新时间', '当前总目标', '已完成事项',
         '涉及关键文件', '下一步要做的事', 'Last Agent', 'Updated',
@@ -122,10 +121,32 @@ function Parse-ValidHandoff {
     return $normalized
 }
 
+function Invoke-OptionalGitCommit {
+    param([string]$RepoDir)
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return }
+    Push-Location $RepoDir
+    try {
+        $inRepo = & git rev-parse --is-inside-work-tree 2>$null
+        if ($LASTEXITCODE -ne 0 -or $inRepo -ne "true") { return }
+        $statusLine = & git status --porcelain -- HANDOFF.md 2>$null
+        if ([string]::IsNullOrWhiteSpace(($statusLine | Out-String))) { return }
+        & git add -- HANDOFF.md | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+            & git commit --only -m "chore(relay): update handoff snapshot ($ts)" -- HANDOFF.md | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host "[$($ts.Substring(11))] [Git] 已仅提交 HANDOFF.md 快照。" -ForegroundColor Green
+            }
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
 $handoffPath = Join-Path $baseDir "HANDOFF.md"
 $backupPath = Join-Path $baseDir ".handoff.bak"
+$historyDir = Join-Path $baseDir ".handoff-history"
 
-# 记录启动时基线哈希，避免把启动前剪贴板里已有内容误写回
 $initialText = Read-SourceText
 if ($null -eq $initialText) { $initialText = "" }
 $lastHash = Get-TextHash -Text $initialText
@@ -134,6 +155,9 @@ Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "  Dual Desktop Relay 剪贴板监听已启动" -ForegroundColor Cyan
 Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "工作目录: $baseDir"
+if ($gitCommit) {
+    Write-Host "Git 快照: 已开启（每次写回仅提交 HANDOFF.md）" -ForegroundColor DarkCyan
+}
 Write-Host "使用方式: 在 Gemini 端点击复制 HANDOFF.md 代码块，此处会自动校验并写回本地。"
 Write-Host "停止监听: 直接关闭本窗口或按 Ctrl + C。" -ForegroundColor DarkGray
 Write-Host ""
@@ -155,7 +179,21 @@ while ($maxPolls -le 0 -or $pollCount -lt $maxPolls) {
 
     if (Test-Path -LiteralPath $handoffPath) {
         Copy-Item -LiteralPath $handoffPath -Destination $backupPath -Force
+        New-Item -ItemType Directory -Force -Path $historyDir | Out-Null
+        $stamp = Get-Date -Format "yyyyMMdd-HHmmss-fff"
+        $histPath = Join-Path $historyDir "$stamp-HANDOFF.md"
+        $suffix = 1
+        while (Test-Path -LiteralPath $histPath) {
+            $histPath = Join-Path $historyDir "$stamp-$suffix-HANDOFF.md"
+            $suffix++
+        }
+        Copy-Item -LiteralPath $handoffPath -Destination $histPath -Force
+        $allHist = Get-ChildItem -LiteralPath $historyDir -Filter "*-HANDOFF.md" -File | Sort-Object Name -Descending
+        if ($allHist.Count -gt 10) {
+            $allHist | Select-Object -Skip 10 | Remove-Item -Force
+        }
     }
+
     [IO.File]::WriteAllText($handoffPath, $parsed + "`n", $utf8NoBom)
 
     $lineCount = ($parsed -split "`n").Count
@@ -163,6 +201,9 @@ while ($maxPolls -le 0 -or $pollCount -lt $maxPolls) {
     Write-Host "[$ts] 已自动写回 HANDOFF.md（共 $lineCount 行），请稍等几秒让 Google Drive 同步。" -ForegroundColor Green
     if ($lineCount -gt 80) {
         Write-Host "[$ts] [提示] 当前回执共 $lineCount 行，超过 80 行建议上限，请把长内容移至 outputs/ 目录。" -ForegroundColor Yellow
+    }
+    if ($gitCommit) {
+        Invoke-OptionalGitCommit -RepoDir $baseDir
     }
 }
 exit 0
