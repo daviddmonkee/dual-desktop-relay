@@ -3,7 +3,8 @@
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$testRoot = Join-Path $env:TEMP ("dual relay 测试空间 " + [guid]::NewGuid().ToString("N").Substring(0, 8))
+$sandboxDir = Join-Path $env:TEMP ("dual relay sandbox " + [guid]::NewGuid().ToString("N").Substring(0, 8))
+$testRoot = Join-Path $sandboxDir "proj 测试空间"
 $oldClip = $null
 try { $oldClip = Get-Clipboard -Raw -ErrorAction SilentlyContinue } catch {}
 
@@ -29,23 +30,25 @@ function Test-Case {
         [string]$Name,
         [scriptblock]$Body
     )
-    Write-Host "[$Index/12] $Name ..." -NoNewline
+    Write-Host "[$Index/15] $Name ..." -NoNewline
     & $Body
     Write-Host " PASS" -ForegroundColor Green
 }
 
 try {
+    $allBats = @(
+        "init-dual-relay.bat",
+        "save-handoff.bat",
+        "watch-handoff.bat",
+        "pack-prompt.bat",
+        "slot.bat",
+        "rollback-handoff.bat",
+        "quota-timer.bat"
+    )
+
     # 1. 仓库编码、行尾与语法防踩坑检查
     Test-Case 1 "仓库编码、CRLF 批处理行尾与引号安全体检" {
-        $batFiles = @(
-            "init-dual-relay.bat",
-            "save-handoff.bat",
-            "watch-handoff.bat",
-            "pack-prompt.bat",
-            "slot.bat",
-            "rollback-handoff.bat"
-        )
-        foreach ($bat in $batFiles) {
+        foreach ($bat in $allBats) {
             $p = Join-Path $repoRoot $bat
             Assert-True (Test-Path -LiteralPath $p) "缺少脚本文件: $bat"
             Assert-True (-not (Has-Utf8Bom $p)) "$bat 不应包含 UTF-8 BOM"
@@ -54,7 +57,6 @@ try {
             $strippedCrlf = $raw.Replace("`r`n", "")
             Assert-True (-not $strippedCrlf.Contains("`n")) "$bat 不应混用单独的 LF 行尾"
 
-            # 检查 ###PS_BEGIN### 后的双引号语句中未混入中文弯引号
             $psPart = $raw.Substring($raw.IndexOf("###PS_BEGIN###"))
             $psNoHere = [regex]::Replace($psPart, "(?s)@'.*?'@", "")
             foreach ($line in ($psNoHere -split "`r?`n")) {
@@ -83,9 +85,8 @@ try {
         }
     }
 
-    # 准备含空格与中文的临时测试目录
     New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
-    foreach ($bat in @("init-dual-relay.bat", "save-handoff.bat", "watch-handoff.bat", "pack-prompt.bat", "slot.bat", "rollback-handoff.bat")) {
+    foreach ($bat in $allBats) {
         Copy-Item (Join-Path $repoRoot $bat) $testRoot
     }
 
@@ -391,7 +392,6 @@ try {
             $rbList = (& cmd.exe /c "rollback-handoff.bat --list --no-pause" 2>&1 | Out-String)
             Assert-True ($LASTEXITCODE -eq 0 -and $rbList -match "REV_2") "rollback-handoff.bat --list 输出异常"
 
-            # 按降序: [1]=REV_2, [2]=REV_1, [3]=REV_0
             & cmd.exe /c "rollback-handoff.bat --index 2 --no-pause" | Out-Null
             Assert-True ($LASTEXITCODE -eq 0) "rollback-handoff.bat --index 2 失败"
         } finally {
@@ -423,7 +423,6 @@ try {
             & git commit -m "chore: init test repo" | Out-Null
             Assert-True ($LASTEXITCODE -eq 0) "测试 Git 仓库初始提交失败"
 
-            # 制造未暂存改动与已暂存改动
             [IO.File]::WriteAllText((Join-Path $gitDir "dirty.txt"), "modified dirty`n", $utf8NoBom)
             [IO.File]::WriteAllText((Join-Path $gitDir "staged.txt"), "modified staged`n", $utf8NoBom)
             & git add staged.txt | Out-Null
@@ -446,15 +445,101 @@ try {
         }
     }
 
+    # 13. 模拟 pack-prompt.bat 精确行号代码切片抽取与防路径穿越
+    Test-Case 13 "模拟 pack-prompt.bat 精确行号切片与防路径穿越" {
+        $outsideFile = Join-Path $sandboxDir "outside-secret.txt"
+        [IO.File]::WriteAllText($outsideFile, "TOP_SECRET_OUTSIDE_1`nTOP_SECRET_OUTSIDE_2`n", $utf8NoBom)
+
+        $srcDir = Join-Path $testRoot "src"
+        New-Item -ItemType Directory -Force -Path $srcDir | Out-Null
+        $demoLines = 1..100 | ForEach-Object { "DEMO_LINE_$_" }
+        [IO.File]::WriteAllText((Join-Path $srcDir "demo.ts"), ($demoLines -join "`n") + "`n", $utf8NoBom)
+
+        $sliceHandoff = @'
+# 环境与任务回执 (HANDOFF)
+- **最后执行端**：Antigravity 桌面端
+- **更新时间**：2026-12-01 23:20
+- **当前总目标**：测试精准代码切片
+- **已完成事项**：
+  - [x] 定位核心函数区间
+- **涉及关键文件**：
+  - `src/demo.ts:10-25` — 目标区间
+  - `../outside-secret.txt:1-2` — 非法越界路径测试
+- **当前卡点与避坑**：无
+- **下一步要做的事**：只审阅 L10-L25 并给出修改建议。
+'@
+        [IO.File]::WriteAllText((Join-Path $testRoot "HANDOFF.md"), ($sliceHandoff -replace "`r`n", "`n") + "`n", $utf8NoBom)
+
+        $sliceOut = Join-Path $testRoot "packed slice.txt"
+        Push-Location $testRoot
+        try {
+            & cmd.exe /c "pack-prompt.bat --out `"$sliceOut`" --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "pack-prompt.bat 切片执行失败"
+        } finally {
+            Pop-Location
+        }
+
+        $sliceTxt = [IO.File]::ReadAllText($sliceOut, [Text.Encoding]::UTF8)
+        Assert-True ($sliceTxt -match "10 \| DEMO_LINE_10") "缺少第 10 行切片内容"
+        Assert-True ($sliceTxt -match "25 \| DEMO_LINE_25") "缺少第 25 行切片内容"
+        Assert-True ($sliceTxt -notmatch "\bDEMO_LINE_9\b") "切片错误包含区间外的第 9 行"
+        Assert-True ($sliceTxt -notmatch "\bDEMO_LINE_26\b") "切片错误包含区间外的第 26 行"
+        Assert-True ($sliceTxt -notmatch "TOP_SECRET_OUTSIDE") "路径穿越防护失效，泄露了外部文件"
+    }
+
+    # 14. 模拟 pack-prompt.bat Token 估算与 --budget 超预算提示
+    Test-Case 14 "模拟 pack-prompt.bat Token 估算与 --budget 超预算提醒" {
+        $budgetOutFile = Join-Path $testRoot "packed budget.txt"
+        Push-Location $testRoot
+        try {
+            $budgetStdout = (& cmd.exe /c "pack-prompt.bat --out `"$budgetOutFile`" --budget 500 --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0) "pack-prompt.bat --budget 执行失败"
+        } finally {
+            Pop-Location
+        }
+        Assert-True ($budgetStdout -match "tokens") "输出缺少 tokens 粗略估算信息"
+        Assert-True ($budgetStdout -match "超过预设预算") "未触发 --budget 500 超预算提醒: $budgetStdout"
+    }
+
+    # 15. 模拟 quota-timer.bat 纯本地冷却计时备忘全生命周期
+    Test-Case 15 "模拟 quota-timer.bat 纯本地冷却计时全生命周期" {
+        $quotaJson = Join-Path $testRoot ".relay-quota.json"
+        if (Test-Path -LiteralPath $quotaJson) { Remove-Item -LiteralPath $quotaJson -Force }
+
+        Push-Location $testRoot
+        try {
+            $st0 = (& cmd.exe /c "quota-timer.bat status --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0 -and $st0 -match "没有冷却记录") "初始状态检测异常: $st0"
+
+            & cmd.exe /c "quota-timer.bat start --hours 5 --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $quotaJson)) "start 未生成 .relay-quota.json"
+
+            $st1 = (& cmd.exe /c "quota-timer.bat status --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0 -and $st1 -match "冷却窗口中") "冷却中状态输出异常: $st1"
+
+            & cmd.exe /c "quota-timer.bat start --hours -0.1 --no-pause" | Out-Null
+            $st2 = (& cmd.exe /c "quota-timer.bat status --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0 -and $st2 -match "冷却窗口已结束") "到期状态判断异常: $st2"
+
+            & cmd.exe /c "quota-timer.bat clear --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0 -and -not (Test-Path -LiteralPath $quotaJson)) "clear 未删除 .relay-quota.json"
+
+            $st3 = (& cmd.exe /c "quota-timer.bat status --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0 -and $st3 -match "没有冷却记录") "clear 后状态异常: $st3"
+        } finally {
+            Pop-Location
+        }
+    }
+
     Write-Host ""
-    Write-Host "[ALL 12 SIMULATION TESTS PASSED]" -ForegroundColor Green
+    Write-Host "[ALL 15 SIMULATION TESTS PASSED]" -ForegroundColor Green
     exit 0
 }
 finally {
     if ($null -ne $oldClip) {
         try { Set-Clipboard -Value $oldClip } catch {}
     }
-    if (Test-Path -LiteralPath $testRoot) {
-        Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $sandboxDir) {
+        Remove-Item -LiteralPath $sandboxDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

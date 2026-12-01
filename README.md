@@ -9,6 +9,16 @@
 
 ---
 
+## 合规与使用边界（技术事实说明）
+
+本项目本质上是一套 **Markdown 交接约定 + 离线文本辅助脚本**，严格遵守 Google Antigravity 与 Gemini 的官方用户条款：
+
+* **仅读写本地目录与系统剪贴板**：所有 `.bat` 脚本只在项目文件夹内读写 Markdown / JSON 文本及剪贴板，**不发起任何网络请求**。
+* **不触碰客户端与账号**：不读取浏览器 Cookie、账号凭据、本地应用进程或私有接口，不模拟鼠标点击，也不做多账号切号或任何绕过风控/限流的操作。
+* **如何减少额度浪费**：靠的是最直接的工程分工与上下文瘦身——把不需要改本地文件的方案讨论、代码审阅和长文草稿分流给 Gemini 消费端；交接时通过精确行号切片只带出需要的几十行代码，避免每次恢复对话都整文件盲读。
+
+---
+
 ## 灵感来源与致谢
 
 这个项目核心的接力思路来自开源项目 **[yan5xu/code-relay](https://github.com/yan5xu/code-relay)**（MIT License），并参考了社区里其他几个轻量交接方案的做法：
@@ -25,8 +35,8 @@
 | 对比项 | 原版 `code-relay` | 本项目 `dual-desktop-relay` |
 | :--- | :--- | :--- |
 | **规则文件数量** | 拆分为 `AGENTS.md`、`BOOT.md`、`CORE.md`、`DEV-FLOW.md`、`STATUS.yml` 等近 10 个文件 | 合并精简为 `GEMINI.md`、`SKILL.md`、`HANDOFF.md` 三个核心文件，减少每次冷启动读取的上下文开销 |
-| **两端权限适配** | 默认所有参与接力的 Agent 都有本地终端和文件写入权限 | 适配 **Antigravity（本地可写）** 与 **Gemini 桌面端 / 网页版（只读同步或上传文件）** 的权限差异：读靠 Drive / 打包提示词，写回靠末段代码块 + 本地脚本 |
-| **零依赖脚本配套** | 依赖规则约束与手动维护状态文件 | 内置 `.agents/skills/dual-relay/SKILL.md`，提供初始化、写回、剪贴板监听、无 Drive 打包、多槽位切换与历史回滚全套双击脚本 |
+| **两端权限与分工** | 默认所有参与接力的 Agent 都有本地终端和文件写入权限 | 适配 **Antigravity（本地编码/验证）** 与 **Gemini 桌面端 / 网页版（只读同步或上传，负责讨论/审阅/长文）**，支持行号范围定向读写 |
+| **零依赖脚本配套** | 依赖规则约束与手动维护状态文件 | 内置 `.agents/skills/dual-relay/SKILL.md`，提供初始化、写回、监听、切片打包、多槽位切换、历史回滚与本地冷却计时全套双击脚本 |
 
 ---
 
@@ -35,12 +45,9 @@
 ### 适合的场景
 * **操作系统**：Windows 10 / Windows 11。
 * **工具组合**：
-  * **Google Antigravity 桌面端**（主力写代码、改本地文件）；
+  * **Google Antigravity 桌面端**（主力写代码、改本地文件、跑验证）；
   * **Windows 版 Gemini 桌面端**（`Alt + Space` 呼出）或 **Gemini 网页版 / PWA**（负责拆思路、审阅方案、写长文档，或在 Antigravity 限流时顶上）；
   * **Google Drive 桌面版**（推荐将工作目录设为“镜像文件 Mirror files”模式）；**如果没有用 Google Drive，直接运行 `pack-prompt.bat` 也能一键把上下文打包复制到剪贴板带走**。
-* **典型用法**：
-  * Antigravity 5 小时额度快用完时，切到 Gemini 桌面端或网页版继续推演方案，额度恢复再接回来；
-  * 同时推进两三条支线任务时，用 `slot.bat` 快速切换各自独立的 `HANDOFF.md` 快照。
 
 ### 不适合的场景
 * 需要多个 AI **同时并行修改**同一个代码仓库（本协议严格按串行交替推进）。
@@ -52,23 +59,24 @@
 
 ```text
 dual-desktop-relay/
-├── GEMINI.md                              # 双端通用的接力约定与回执模板
+├── GEMINI.md                              # 双端分工约定、行号定位规则与回执模板
 ├── HANDOFF.md                             # 当前任务快照（≤80 行，每次覆盖更新）
 ├── init-dual-relay.bat                    # 一键初始化脚本，生成目录并复制唤醒口令
 ├── save-handoff.bat                       # 手动写回：校验剪贴板回执，存历史快照，支持 --git-commit
 ├── watch-handoff.bat                      # 按需启停：前台自动监听剪贴板写回，支持 --git-commit
-├── pack-prompt.bat                        # 无 Drive 兜底：打包 GEMINI.md + HANDOFF.md + 小型产出到剪贴板
+├── pack-prompt.bat                        # 无 Drive 打包：整合规则、回执、小型产出与行号代码切片并估算 Token
 ├── slot.bat                               # 多任务槽位切换：list / save / use（不破坏根目录单文件）
 ├── rollback-handoff.bat                   # 历史快照回滚：查看或恢复 .handoff-history/ 中的任意版本
+├── quota-timer.bat                        # 纯本地 5 小时冷却计时备忘（仅读写 .relay-quota.json）
 ├── .agents/
 │   └── skills/
 │       └── dual-relay/
-│           └── SKILL.md                   # Antigravity 技能文件（支持自然语言触发交接）
+│           └── SKILL.md                   # Antigravity 技能文件（支持自然语言触发交接与省额分流提醒）
 ├── examples/                              # 真实交接与写回对照样例
 ├── outputs/                               # 超过 100 行的方案、草稿或报告放这里
 │   └── .gitkeep
 ├── tests/
-│   └── simulate-relay.ps1                 # 12 项端到端本地模拟测试套件
+│   └── simulate-relay.ps1                 # 15 项端到端本地模拟测试套件
 ├── .github/workflows/ci.yml               # GitHub Actions Windows 自动模拟测试
 ├── .gitattributes                         # 强制 .bat 保持 CRLF，文档保持 LF
 ├── .gitignore
@@ -91,25 +99,26 @@ dual-desktop-relay/
 
 ### 第 2 步：在 Antigravity 干活并交出接力棒
 1. 用 Antigravity 打开该项目文件夹正常开发（它会自动识别 `GEMINI.md` 和 `dual-relay` 技能）。
-2. 当需要换端或快遇到 5 小时限流时，直接对 Antigravity 说：
+2. 纯方案脑暴、长文草稿或代码审阅可直接切换去 Gemini 端处理，把 Antigravity 额度留给改代码和跑测试；当需要换端或遇到 5 小时限流时，对 Antigravity 说：
    > **“保存当前进度，准备交接”**
-3. Antigravity 会覆盖更新本地 `HANDOFF.md`，并在回复末尾输出一段唤醒口令。
+3. Antigravity 会按 `文件路径:起始行-结束行` 格式更新本地 `HANDOFF.md`，并在回复末尾输出唤醒口令。
 
 ### 第 3 步：在 Gemini 接管并把回执写回本地
 1. **接入上下文（两种方式任选）**：
    * **挂载了 Google Drive**：按 `Alt + Space` 呼出 Gemini 桌面端（或打开网页版），`Ctrl + V` 粘贴唤醒口令并关联云盘里的 `GEMINI.md` 和 `HANDOFF.md`。
-   * **未挂载 Google Drive**：先双击 **`pack-prompt.bat`**，脚本会自动把 `GEMINI.md`、`HANDOFF.md` 和回执里引用的小型 `outputs/*.md`（≤300 行）打包进剪贴板，切到 Gemini 直接 `Ctrl + V` 发送即可。
+   * **未挂载 Google Drive**：双击 **`pack-prompt.bat`**，脚本会自动打包 `GEMINI.md`、`HANDOFF.md`、引用的小型 `outputs/*.md`（≤300 行）以及 `HANDOFF.md` 里标注的 `文件:起始行-结束行` 代码切片（单切片上限 200 行，禁止路径穿越），并在控制台显示粗略 Token 估算与预算提醒（默认 `--budget 24000` 字符）。切到 Gemini 直接 `Ctrl + V` 发送即可。
 2. Gemini 会按 `HANDOFF.md` 里的“下一步要做的事”接着推进；本轮结束时，它会在回复最后给出更新后的 **`HANDOFF.md` 代码块**。
 3. **写回本地（两种方式任选）**：
    * **手动写回**：点击代码块右上角“复制”，回本地双击 **`save-handoff.bat`**。
    * **自动监听写回**：切换前提前双击打开 **`watch-handoff.bat`**（纯前台窗口，关窗或 `Ctrl + C` 即退出），在 Gemini 点复制后会自动校验写回。
    * 两种方式都会自动剥离代码围栏、备份上一版到 `.handoff.bak`、并在 `.handoff-history/` 中保留最近 10 份时间戳快照；对已初始化 Git 的仓库，还可附加 `--git-commit` 参数仅提交 `HANDOFF.md`（不碰工作区其他改动）。
-4. 等 Antigravity 额度恢复后，直接告诉它“回执已更新，继续”即可无缝衔接。
+4. 等 Antigravity 额度恢复后，直接告诉它“回执已更新，继续”，它会先读 `HANDOFF.md` 再按标出的行号区间定向修改。
 
 ---
 
 ## 进阶工具速查
 
+* **纯本地 5 小时冷却备忘（`quota-timer.bat`）**：触发限流时双击记录开始时间（或运行 `quota-timer.bat start` / `status` / `clear`），仅读写本地 `.relay-quota.json` 计算剩余倒计时，提示在冷却期间可转交 Gemini 的任务。
 * **多任务切换（`slot.bat`）**：双击打开菜单，或在终端执行 `slot.bat use feature-ui` 切换新分支任务；切走前会自动保存原槽位进度，根目录始终只保持一份当前激活的 `HANDOFF.md`。
 * **误覆盖回滚（`rollback-handoff.bat`）**：双击查看 `.handoff-history/` 里的最近 10 份快照，按序号回车即可恢复（或运行 `rollback-handoff.bat --latest` 恢复上一版）。
 * **真实对照范例**：见 [examples/](./examples/) 下的 [01-antigravity-handoff.md](./examples/01-antigravity-handoff.md) 与 [02-gemini-return-handoff.md](./examples/02-gemini-return-handoff.md)。
@@ -118,7 +127,7 @@ dual-desktop-relay/
 
 ## 本地模拟测试
 
-仓库内置了 **12 项端到端模拟测试**（覆盖编码/CRLF 体检、含空格中文路径初始化、`--force` 重置、防误覆盖、非法剪贴板拦截、围栏剥离与备份、超 80 行提醒、`watch-handoff.bat` 自动监听闭环、`pack-prompt.bat` 打包与大文件保护、`slot.bat` 多槽位防串台、`rollback-handoff.bat` 历史回滚、以及 `--git-commit` 隔离提交），全部在系统临时目录执行并自动清理，不会污染仓库或剪贴板：
+仓库内置了 **15 项端到端模拟测试**（覆盖编码/CRLF 体检、含空格中文路径初始化、`--force` 重置、防误覆盖、非法剪贴板拦截、围栏剥离与备份、超 80 行提醒、`watch-handoff.bat` 自动监听闭环、`pack-prompt.bat` 打包与大文件保护、`slot.bat` 多槽位防串台、`rollback-handoff.bat` 历史回滚、`--git-commit` 隔离提交、精确行号切片与防路径穿越、Token 预算提醒以及 `quota-timer.bat` 本地计时生命周期），全部在系统临时目录执行并自动清理，不会污染仓库或剪贴板：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\simulate-relay.ps1
@@ -138,7 +147,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\simulate-relay.ps1
 ## 后续打算（Roadmap）
 
 * **适配 Windows 本地文件夹直连**：等 Windows 版 Gemini 桌面端支持类似 macOS 版的本地目录直接挂载后，补充不依赖 Drive 和剪贴板打包的纯本地模式。
-* **多模型扩展模板**：视社区反馈补充面向 Claude / ChatGPT 桌面端的精简交接提示词变体。
+* **多模型扩展模板**：视社区反馈补充面向其他桌面端/网页端 AI 的精简交接提示词变体。
 
 ---
 

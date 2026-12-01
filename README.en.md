@@ -9,6 +9,16 @@ A lightweight local state and handoff setup for Windows users switching between 
 
 ---
 
+## Compliance & Fair Use (Technical Facts)
+
+This repository is strictly a **Markdown handoff convention + offline local text helpers**, designed to work within Google Antigravity and Gemini terms of service:
+
+* **Local files and clipboard only**: Every `.bat` script only reads/writes Markdown/JSON files inside your project directory and the Windows clipboard. **Zero network requests are made.**
+* **No client inspection or automation**: It never reads browser cookies, credentials, app processes, or private APIs, never simulates UI clicks, and never rotates accounts or attempts to bypass rate limits.
+* **How it saves quota**: Pure engineering discipline—keep non-editing tasks (brainstorming, doc drafting, code review) in Gemini consumer chat so Antigravity quota is reserved for editing and running checks, and pass targeted `file:start-end` line slices on handoff instead of reading whole files repeatedly.
+
+---
+
 ## Inspiration & Attribution
 
 The handoff workflow is adapted from **[yan5xu/code-relay](https://github.com/yan5xu/code-relay)** (MIT License), along with two lightweight community patterns:
@@ -25,8 +35,8 @@ The handoff workflow is adapted from **[yan5xu/code-relay](https://github.com/ya
 | Area | Original `code-relay` | `dual-desktop-relay` |
 | :--- | :--- | :--- |
 | **Rule footprint** | Nearly 10 separate files (`AGENTS.md`, `BOOT.md`, `CORE.md`, `DEV-FLOW.md`, `STATUS.yml`, etc.) | Condensed into three core files: `GEMINI.md`, `SKILL.md`, and `HANDOFF.md` |
-| **Client permissions** | Assumes every agent can read/write local files and run terminal commands | Handles asymmetric access between **Antigravity (local read/write)** and **Gemini Desktop/Web (read-only via Drive or prompt pack)** using an end-of-reply block + local `.bat` helpers |
-| **Zero-dependency helpers** | Rule-driven conventions and manual updates | Built-in `.agents/skills/dual-relay/SKILL.md`, plus double-click helpers for init, write-back, clipboard watching, Drive-free prompt packing, multi-slot switching, and history rollback |
+| **Roles & permissions** | Assumes every agent can read/write local files and run terminal commands | Splits responsibilities between **Antigravity (local coding/tests)** and **Gemini Desktop/Web (read-only via Drive or packed slices for planning/review/docs)** with line-range targeting |
+| **Zero-dependency helpers** | Rule-driven conventions and manual updates | Built-in `.agents/skills/dual-relay/SKILL.md`, plus double-click helpers for init, write-back, clipboard watching, line-sliced prompt packing, multi-slot switching, rollback, and local cooldown timer |
 
 ---
 
@@ -35,7 +45,7 @@ The handoff workflow is adapted from **[yan5xu/code-relay](https://github.com/ya
 ### Good fit
 * **OS**: Windows 10 / Windows 11.
 * **Setup**:
-  * **Google Antigravity** for local editing and coding;
+  * **Google Antigravity** for local editing, coding, and verification;
   * **Gemini Desktop App for Windows** (`Alt + Space`) or **Gemini Web / PWA** for architecture notes, reviews, long drafts, or continuing work during Antigravity cooldowns;
   * **Google Drive for Desktop** set to **Mirror files** — or **no Drive at all** using `pack-prompt.bat` to pack the context straight to your clipboard.
 
@@ -49,23 +59,24 @@ The handoff workflow is adapted from **[yan5xu/code-relay](https://github.com/ya
 
 ```text
 dual-desktop-relay/
-├── GEMINI.md                              # Shared boot & handoff rules for both clients
+├── GEMINI.md                              # Shared role split, line-range rules & handoff template
 ├── HANDOFF.md                             # Current snapshot (<= 80 lines, overwritten each turn)
 ├── init-dual-relay.bat                    # Initialize folders/rules and copy wake-up prompt
 ├── save-handoff.bat                       # Validate clipboard block, save history, optional --git-commit
 ├── watch-handoff.bat                      # Optional foreground clipboard watcher, optional --git-commit
-├── pack-prompt.bat                        # Drive-free fallback: pack rules, handoff, and small outputs
+├── pack-prompt.bat                        # Drive-free packer: rules, handoff, small outputs & line slices + token budget
 ├── slot.bat                               # Multi-task slot switcher (list / save / use)
 ├── rollback-handoff.bat                   # Restore any of the last 10 snapshots in .handoff-history/
+├── quota-timer.bat                        # Purely local 5h cooldown memo (.relay-quota.json)
 ├── .agents/
 │   └── skills/
 │       └── dual-relay/
-│           └── SKILL.md                   # Antigravity skill for natural-language handoffs
+│           └── SKILL.md                   # Antigravity skill for handoffs & quota-saving reminders
 ├── examples/                              # Sample Antigravity -> Gemini handoff pair
 ├── outputs/                               # Long drafts, reports, or plans (> 100 lines)
 │   └── .gitkeep
 ├── tests/
-│   └── simulate-relay.ps1                 # 12-case end-to-end simulation test suite
+│   └── simulate-relay.ps1                 # 15-case end-to-end simulation test suite
 ├── .github/workflows/ci.yml               # GitHub Actions Windows CI
 ├── .gitattributes                         # Enforce CRLF for .bat and LF for markdown/text
 ├── .gitignore
@@ -86,24 +97,25 @@ Place these files in your Google Drive mirrored folder (or copy the `.bat` files
 
 ### 2. Work in Antigravity and hand off
 1. Open the folder in Antigravity (it picks up `GEMINI.md` and `.agents/skills/dual-relay/SKILL.md` automatically).
-2. When you want to switch clients or hit a quota limit, tell Antigravity:
+2. Keep pure brainstorming, reviews, and long drafts in Gemini to save Antigravity quota for code edits and tests. When you want to switch clients or hit a quota limit, tell Antigravity:
    > **"Save current progress and prepare handoff"** (or **"保存当前进度，准备交接"**)
-3. Antigravity updates `HANDOFF.md` and outputs the wake-up prompt at the end of its reply.
+3. Antigravity updates `HANDOFF.md` with `file:start-end` line ranges and outputs the wake-up prompt.
 
 ### 3. Continue in Gemini and write back locally
 1. **Load context (two options)**:
    * **With Google Drive**: Press `Alt + Space` to open Gemini Desktop (or Gemini Web), paste the wake-up prompt, and attach/reference `GEMINI.md` and `HANDOFF.md`.
-   * **Without Google Drive**: Double-click **`pack-prompt.bat`** to pack `GEMINI.md`, `HANDOFF.md`, and any referenced `outputs/*.md` (<= 300 lines) into your clipboard, then paste directly into Gemini.
+   * **Without Google Drive**: Double-click **`pack-prompt.bat`**. It packs `GEMINI.md`, `HANDOFF.md`, referenced `outputs/*.md` (<= 300 lines), and referenced `file:start-end` code slices (capped at 200 lines per slice, with path-traversal protection), printing a rough token estimate and warning if above `--budget` (default `24000` chars). Paste straight into Gemini.
 2. Gemini continues from the next-step instruction and prints an updated **`HANDOFF.md` code block** at the end of its response.
 3. **Write back locally (two options)** — both strip markdown fences, keep `.handoff.bak` + the last 10 snapshots in `.handoff-history/`, and optionally support `--git-commit` to commit **only** `HANDOFF.md` without touching other workspace changes:
    * **Manual**: Click **Copy** on the code block and double-click **`save-handoff.bat`**.
    * **Auto-watch**: Launch **`watch-handoff.bat`** beforehand (foreground window; close or press `Ctrl + C` to stop). Copying a valid handoff block updates `HANDOFF.md` automatically.
-4. Once back in Antigravity, tell it the handoff file is updated and to continue.
+4. Once back in Antigravity, tell it the handoff file is updated and to continue; it reads the targeted line ranges directly instead of scanning whole files.
 
 ---
 
 ## Extra Utilities
 
+* **Local 5h cooldown memo (`quota-timer.bat`)**: Run `quota-timer.bat start` / `status` / `clear` (or double-click for the menu). Stores timestamps locally in `.relay-quota.json` with zero network calls or process probing.
 * **Multi-slot switching (`slot.bat`)**: Double-click for an interactive menu or run `slot.bat use feature-ui` to switch tasks while keeping a single `HANDOFF.md` at the project root.
 * **Snapshot rollback (`rollback-handoff.bat`)**: Double-click to browse `.handoff-history/` and restore any previous snapshot (or run `rollback-handoff.bat --latest`).
 * **Examples**: See [01-antigravity-handoff.md](./examples/01-antigravity-handoff.md) and [02-gemini-return-handoff.md](./examples/02-gemini-return-handoff.md).
@@ -112,7 +124,7 @@ Place these files in your Google Drive mirrored folder (or copy the `.bat` files
 
 ## Local Simulation Tests
 
-Run the **12-case** simulation suite locally (runs inside a temporary directory and restores your clipboard on exit):
+Run the **15-case** simulation suite locally (runs inside a temporary directory and restores your clipboard on exit):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\simulate-relay.ps1

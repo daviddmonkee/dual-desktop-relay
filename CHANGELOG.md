@@ -1,5 +1,16 @@
 # Changelog
 
+## [v0.3.0] - 2026-12-01
+
+### Added
+- `quota-timer.bat`: 纯本地 5 小时冷却计时备忘器（仅读写 `.relay-quota.json`，不联网、不探测进程）。
+- `pack-prompt.bat` 精确行号代码切片与预算估算：支持从 `HANDOFF.md` 解析 `` `path/to/file.ext:Start-End` ``（防路径穿越、单切片 200 行上限），并在打包时估算 Token 与支持 `--budget` 超预算提醒。
+- 中英文 README 新增「合规与使用边界 / Compliance & Fair Use」章节，明确本项目纯本地文本操作的技术事实。
+
+### Changed
+- 升级 `GEMINI.md`、`.agents/skills/dual-relay/SKILL.md` 与 `init-dual-relay.bat`：细化双端省额分工边界（纯讨论/审阅/长文分流给 Gemini 端，编码与验证留给 Antigravity 端），支持按行号范围定向读取，减少整文件盲读消耗。
+- `tests/simulate-relay.ps1` 扩充至 15 项端到端模拟测试，新增精确切片防穿越、Token 预算提醒与本地冷却计时测试。
+
 ## [v0.2.0] - 2026-12-01
 
 ### Added

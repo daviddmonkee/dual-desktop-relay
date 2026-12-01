@@ -30,14 +30,14 @@ $geminiMd = @'
 # 双端共享底座与交接契约 (Boot Protocol)
 
 你正在参与一个双端接力工作流：
-- **A 端（Antigravity 桌面端）**：具备本地项目目录的读写权限。
-- **B 端（Gemini 桌面端或网页版）**：通过 Google Drive 只读同步或用户手动上传获取上下文，没有本地文件写入权限。
+- **A 端（Antigravity 桌面端）**：负责本地改代码、跑命令和做验证。接手时只按 `HANDOFF.md` 标出的文件路径与行号范围读取，不要整文件盲读无关源码；如果当前只是方案讨论、脑暴或长文起草且不改本地文件，先提醒用户可切到 Gemini 端处理，把 Antigravity 额度留给编码。
+- **B 端（Gemini 桌面端或网页版）**：负责需求拆解、架构讨论、代码审阅、测试用例设计和长文草稿。给出修改建议时尽量写明 `文件路径:起始行-结束行`，方便 Antigravity 回来后直接定位修改。
 
 为保证切换客户端时不丢失上下文，每次会话请遵守以下约定：
 
 ## 1. 开工先看 `HANDOFF.md`
-- 收到新任务或接力指令时，第一步先读取根目录 `HANDOFF.md`，确认当前目标、已完成事项、关键文件和避坑记录。
-- 需要查看具体细节时，再按 `HANDOFF.md` 里列出的路径去读 `outputs/` 下的文件，不要凭空猜测历史进度。
+- 收到新任务或接力指令时，第一步先读取根目录 `HANDOFF.md`，确认当前目标、已完成事项、关键文件（及行号范围）和避坑记录。
+- 需要查看具体细节时，只按 `HANDOFF.md` 里列出的切片或 `outputs/` 路径按需读取，不要凭空猜测历史进度。
 
 ## 2. 长内容放进 `outputs/`
 - 超过 100 行的方案、代码草稿、调研笔记或阶段总结，不要直接塞进 `HANDOFF.md`。
@@ -49,7 +49,7 @@ $geminiMd = @'
 
 ## 4. 交接回执格式（不超过 80 行，每次覆盖写）
 - **如果你是 Antigravity 桌面端**：收到“交接 / 限流 / 保存进度”等指令时，直接覆盖更新根目录的 `HANDOFF.md`。
-- **如果你是 Gemini 桌面端或网页版**：本轮告一段落、准备切回 Antigravity 时，必须在回复末尾附带一段完整的 `HANDOFF.md` Markdown 代码块，方便用户复制后通过 `save-handoff.bat` 或手动粘贴写回本地。
+- **如果你是 Gemini 桌面端或网页版**：本轮告一段落、准备切回 Antigravity 时，必须在回复末尾附带一段完整的 `HANDOFF.md` Markdown 代码块，方便用户复制后通过 `save-handoff.bat` 或 `watch-handoff.bat` 写回本地。
 
 统一格式如下：
 
@@ -61,7 +61,7 @@ $geminiMd = @'
 - **已完成事项**：
   - [x] 具体完成项（长产出路径：`outputs/xxx.md`）
 - **涉及关键文件**：
-  - `path/to/file` — 简述作用或改动点
+  - `path/to/file.ext:10-80` — 简述作用或改动点（标注行号范围可减少整文件盲读）
 - **当前卡点与避坑**：已踩过的坑、环境限制或还没定下来的边界
 - **下一步要做的事**：下一端接手后直接要做的第一件事
 ```
@@ -70,7 +70,7 @@ $geminiMd = @'
 $skillMd = @'
 ---
 name: dual-relay
-description: 当用户提到“交接”、“切客户端”、“额度不够”、“限流”、“保存进度”或“接着上次做”时触发，用于在 Antigravity 与 Gemini 桌面端/网页版之间同步任务状态。
+description: 当用户提到“交接”、“切客户端”、“额度不够”、“限流”、“保存进度”或“接着上次做”时触发，用于在 Antigravity 与 Gemini 桌面端/网页版之间同步任务状态，并按分工边界减少无效额度消耗。
 ---
 
 # 双端接力执行规范 (Dual-Relay Skill)
@@ -78,18 +78,22 @@ description: 当用户提到“交接”、“切客户端”、“额度不够�
 ## 场景 A：从 Antigravity 交给 Gemini（桌面端或网页版）
 当用户要求保存进度、切换客户端，或提到 5 小时配额即将耗尽时，按以下顺序执行：
 
-1. **整理当前进展**：梳理本轮修改过的文件、已经确认的结论和还没做完的步骤；如果有超过 100 行的方案或长草稿，先单独保存到 `outputs/YYYYMMDD-主题.md`。
-2. **覆盖更新 `HANDOFF.md`**：直接覆写根目录的 `HANDOFF.md`（总行数控制在 80 行以内，保留所有标准字段，`最后执行端` 填 `Antigravity 桌面端`）。
-3. **附上唤醒口令**：在回复末尾输出下面这段固定格式的提示词代码块，方便用户直接复制粘贴到 `Alt + Space` 呼出的 Gemini 桌面端或 Gemini 网页版中：
+1. **整理当前进展**：梳理本轮修改过的文件、已经确认的结论和还没做完的步骤；`涉及关键文件` 尽量标注精确行号范围（例如 `src/app.ts:12-65`），方便 `pack-prompt.bat` 精确抽取切片，避免整文件塞进上下文。如果有超过 100 行的方案或长草稿，先单独保存到 `outputs/YYYYMMDD-主题.md`。
+2. **覆盖更新 `HANDOFF.md`**：直接覆写根目录的 `HANDOFF.md`（总行数控制在 80 行以内，保留所有标准字段，`最后执行端` 填 `Antigravity 桌面端`），写清这一轮交给 Gemini 处理的纯分析、审阅或文档任务。
+3. **附上唤醒口令**：在回复末尾输出下面这段固定格式的提示词代码块，方便用户直接复制粘贴到 `Alt + Space` 呼出的 Gemini 桌面端或 Gemini 网页版中（若未挂载 Google Drive，提示用户双击 `pack-prompt.bat` 一键打包带走）：
 
 ```text
-请通过 @Google Drive 读取共享项目目录中的 `GEMINI.md` 和 `HANDOFF.md`（如果回执里提到了 `outputs/` 下的文件，也一并读取；如果没有挂载 Drive，我将直接上传这两个文件）。请按 `GEMINI.md` 的约定，从 `HANDOFF.md` 的“下一步要做的事”接着推进。本轮结束时，请在回复最后附带一份更新后的完整 `HANDOFF.md` Markdown 代码块，方便我写回本地。
+请通过 @Google Drive 读取共享项目目录中的 `GEMINI.md` 和 `HANDOFF.md`（如果回执里提到了 `outputs/` 下的文件，也一并读取；如果没有挂载 Drive，请使用 `pack-prompt.bat` 打包粘贴或直接上传这两个文件）。请按 `GEMINI.md` 的约定，从 `HANDOFF.md` 的“下一步要做的事”接着推进。本轮结束时，请在回复最后附带一份更新后的完整 `HANDOFF.md` Markdown 代码块，方便我写回本地。
 ```
 
 ## 场景 B：从 Gemini 切回 Antigravity
 当用户表示“回执已更新，继续”或类似指令时：
-1. 先读取根目录最新的 `HANDOFF.md` 以及其中引用的 `outputs/` 文件。
-2. 用 2 到 3 句话向用户复述当前接管的进度和接下来要做的事，确认清楚后直接继续执行。
+1. 先读取根目录最新的 `HANDOFF.md`，随后只按其中标出的文件路径和行号范围（以及引用的 `outputs/` 文件）定向读取，不要盲读无关整文件。
+2. 用 2 到 3 句话确认当前进度和下一步动作，不重复复述大段历史背景，直接完成本地修改与命令验证。
+
+## 场景 C：纯思考任务省额分流提醒
+当用户在 Antigravity 中发起纯方案脑暴、长文起草或文档评审，且当前步骤不需要修改任何本地代码或执行本地命令时：
+- 用一句话温和提醒用户：这类不改文件的讨论可以切到 Gemini 端推进，以保留 Antigravity 的 5 小时编码额度；由用户自行决定是否交接。
 '@
 
 $nowStr = Get-Date -Format "yyyy-MM-dd HH:mm"
@@ -107,7 +111,7 @@ $handoffMd = @"
 - **下一步要做的事**：填写第一阶段的具体执行动作。
 "@
 
-$desktopPrompt = '请通过 @Google Drive 读取共享项目目录中的 `GEMINI.md` 和 `HANDOFF.md`（如果回执里提到了 `outputs/` 下的文件，也一并读取；如果没有挂载 Drive，我将直接上传这两个文件）。请按 `GEMINI.md` 的约定，从 `HANDOFF.md` 的“下一步要做的事”接着推进。本轮结束时，请在回复最后附带一份更新后的完整 `HANDOFF.md` Markdown 代码块，方便我写回本地。'
+$desktopPrompt = '请通过 @Google Drive 读取共享项目目录中的 `GEMINI.md` 和 `HANDOFF.md`（如果回执里提到了 `outputs/` 下的文件，也一并读取；如果没有挂载 Drive，请使用 `pack-prompt.bat` 打包粘贴或直接上传这两个文件）。请按 `GEMINI.md` 的约定，从 `HANDOFF.md` 的“下一步要做的事”接着推进。本轮结束时，请在回复最后附带一份更新后的完整 `HANDOFF.md` Markdown 代码块，方便我写回本地。'
 
 function Write-ManagedFile {
     param(
@@ -159,6 +163,7 @@ Write-Host "1. Antigravity 端：直接打开当前目录即可自动识别规�
 if ($clipCopied) {
     Write-Host "2. Gemini 端：唤醒口令已复制到剪贴板！" -ForegroundColor Yellow
     Write-Host "   按 Alt + Space 呼出 Gemini 桌面端（或打开 Gemini 网页版），Ctrl + V 粘贴并关联 GEMINI.md 与 HANDOFF.md 即可。"
+    Write-Host "   提示：如果未挂载 Google Drive，可双击 pack-prompt.bat 直接打包上下文。" -ForegroundColor DarkGray
 } else {
     Write-Host "2. Gemini 端：未能写入系统剪贴板，请手动复制下方唤醒口令：" -ForegroundColor Yellow
     Write-Host $desktopPrompt

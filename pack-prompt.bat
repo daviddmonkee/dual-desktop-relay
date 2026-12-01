@@ -30,9 +30,13 @@ foreach ($match in [regex]::Matches($rawArgs, '"([^"]*)"|(\S+)')) {
 
 $outFile = $null
 $noClip = $false
+$budget = 24000
 for ($i = 0; $i -lt $tokens.Count; $i++) {
     if ($tokens[$i] -eq "--out" -and ($i + 1) -lt $tokens.Count) {
         $outFile = $tokens[$i + 1]
+        $i++
+    } elseif ($tokens[$i] -eq "--budget" -and ($i + 1) -lt $tokens.Count) {
+        $budget = [int]$tokens[$i + 1]
         $i++
     } elseif ($tokens[$i] -eq "--no-clip") {
         $noClip = $true
@@ -47,10 +51,11 @@ if (-not (Test-Path -LiteralPath $geminiPath) -or -not (Test-Path -LiteralPath $
     exit 1
 }
 
+$baseFull = ([IO.Path]::GetFullPath($baseDir)).TrimEnd('\') + '\'
 $geminiText = ([IO.File]::ReadAllText($geminiPath, [Text.Encoding]::UTF8) -replace "`r`n", "`n").Trim()
 $handoffText = ([IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8) -replace "`r`n", "`n").Trim()
 
-# 提取 HANDOFF.md 中引用的 outputs/*.md 文件（禁止 .. 穿越）
+# 1. 提取 HANDOFF.md 中引用的 outputs/*.md 文件（禁止 .. 穿越）
 $refSet = New-Object System.Collections.Generic.HashSet[string]
 foreach ($m in [regex]::Matches($handoffText, 'outputs/([A-Za-z0-9_\-\.\u4e00-\u9fa5/]+\.md)')) {
     $rel = "outputs/" + $m.Groups[1].Value
@@ -59,8 +64,43 @@ foreach ($m in [regex]::Matches($handoffText, 'outputs/([A-Za-z0-9_\-\.\u4e00-\u
     }
 }
 
+# 2. 提取反引号内的精确行号代码切片 `path/to/file.ext:Start-End`
+$sliceKeys = New-Object System.Collections.Generic.HashSet[string]
+$sliceList = New-Object System.Collections.Generic.List[object]
+$blockedSlices = 0
+foreach ($m in [regex]::Matches($handoffText, '`([^`\r\n:]+):(\d+)-(\d+)`')) {
+    $relRaw = $m.Groups[1].Value.Trim()
+    $startLine = [int]$m.Groups[2].Value
+    $endLine = [int]$m.Groups[3].Value
+
+    if ($relRaw -match '://' -or $relRaw -match '^\s*[/\\]' -or $relRaw -match '^[A-Za-z]:' -or $relRaw -match '\.\.') {
+        $blockedSlices++
+        continue
+    }
+
+    $winRel = ($relRaw -replace '/', '\').TrimStart('\')
+    $candidateFull = [IO.Path]::GetFullPath((Join-Path $baseFull $winRel))
+    if (-not $candidateFull.StartsWith($baseFull, [StringComparison]::OrdinalIgnoreCase)) {
+        $blockedSlices++
+        continue
+    }
+
+    if ($startLine -lt 1 -or $endLine -lt $startLine) { continue }
+    if (-not (Test-Path -LiteralPath $candidateFull -PathType Leaf)) { continue }
+
+    $key = "$($relRaw -replace '\\', '/'):$startLine-$endLine"
+    if ($sliceKeys.Add($key)) {
+        $sliceList.Add([PSCustomObject]@{
+            RelDisplay = ($relRaw -replace '\\', '/')
+            FullPath = $candidateFull
+            StartLine = $startLine
+            EndLine = $endLine
+        })
+    }
+}
+
 $sb = New-Object System.Text.StringBuilder
-[void]$sb.AppendLine("我正在进行双端工作接力（当前无需挂载 Google Drive，所有上下文已完整打包如下）。")
+[void]$sb.AppendLine("我正在进行双端工作接力（当前无需挂载 Google Drive，所有上下文已按需打包如下）。")
 [void]$sb.AppendLine("请严格遵守下方的 GEMINI.md 协议，从 HANDOFF.md 的 [下一步要做的事] 继续推进。")
 [void]$sb.AppendLine("本轮工作结束时，请在回复最末尾输出更新后的完整 HANDOFF.md Markdown 代码块，方便我写回本地。")
 [void]$sb.AppendLine("")
@@ -74,8 +114,9 @@ $inlinedCount = 0
 $skippedCount = 0
 foreach ($rel in $refSet) {
     $winRel = $rel -replace '/', '\'
-    $fullRef = Join-Path $baseDir $winRel
-    if (Test-Path -LiteralPath $fullRef) {
+    $fullRef = [IO.Path]::GetFullPath((Join-Path $baseFull $winRel))
+    if (-not $fullRef.StartsWith($baseFull, [StringComparison]::OrdinalIgnoreCase)) { continue }
+    if (Test-Path -LiteralPath $fullRef -PathType Leaf) {
         $refRaw = ([IO.File]::ReadAllText($fullRef, [Text.Encoding]::UTF8) -replace "`r`n", "`n").TrimEnd()
         $refLines = ($refRaw -split "`n").Count
         [void]$sb.AppendLine("")
@@ -90,7 +131,30 @@ foreach ($rel in $refSet) {
     }
 }
 
+$sliceCount = 0
+foreach ($sl in $sliceList) {
+    $allLines = [IO.File]::ReadAllLines($sl.FullPath, [Text.Encoding]::UTF8)
+    if ($allLines.Count -eq 0 -or $sl.StartLine -gt $allLines.Count) { continue }
+    $actualEnd = [Math]::Min($sl.EndLine, $allLines.Count)
+    $truncatedNote = ""
+    if (($actualEnd - $sl.StartLine + 1) -gt 200) {
+        $actualEnd = $sl.StartLine + 199
+        $truncatedNote = "（已按单切片 200 行上限截断）"
+    }
+    [void]$sb.AppendLine("")
+    [void]$sb.AppendLine("================ 代码切片: $($sl.RelDisplay) (L$($sl.StartLine)-L$actualEnd)$truncatedNote ================")
+    for ($ln = $sl.StartLine; $ln -le $actualEnd; $ln++) {
+        [void]$sb.AppendLine(("{0,4} | {1}" -f $ln, $allLines[$ln - 1]))
+    }
+    $sliceCount++
+}
+
 $packed = ($sb.ToString() -replace "`r`n", "`n").TrimEnd() + "`n"
+
+# 粗略估算 Token（仅作本地参考）
+$nonAsciiCount = ([regex]::Matches($packed, '[^\x00-\x7F]')).Count
+$asciiCount = $packed.Length - $nonAsciiCount
+$estTokens = [int][Math]::Ceiling($nonAsciiCount * 1.2 + $asciiCount / 4.0)
 
 if ($outFile) {
     $outParent = Split-Path -Parent $outFile
@@ -98,7 +162,14 @@ if ($outFile) {
         New-Item -ItemType Directory -Force -Path $outParent | Out-Null
     }
     [IO.File]::WriteAllText($outFile, $packed, $utf8NoBom)
-    Write-Host "[成功] 已将接力提示词打包写入: $outFile（内联 $inlinedCount 个引用文件，跳过大文件 $skippedCount 个）。" -ForegroundColor Green
+    Write-Host "[成功] 已将接力提示词打包写入: $outFile" -ForegroundColor Green
+    Write-Host "       统计: $($packed.Length) 字符 | 粗略估算约 $estTokens tokens | 内联产出 $inlinedCount 个 | 代码切片 $sliceCount 处 | 跳过大文件 $skippedCount 个" -ForegroundColor DarkGray
+    if ($blockedSlices -gt 0) {
+        Write-Host "[安全] 已拦截 $blockedSlices 个越界或绝对路径引用。" -ForegroundColor Yellow
+    }
+    if ($packed.Length -gt $budget) {
+        Write-Host "[提示] 当前打包共 $($packed.Length) 字符（粗略估算约 $estTokens tokens），已超过预设预算 $budget 字符，建议缩小代码切片范围或把长文移到 outputs/。" -ForegroundColor Yellow
+    }
     exit 0
 }
 
@@ -115,11 +186,19 @@ if (-not $noClip) {
 }
 
 if ($clipOk) {
-    Write-Host "[成功] 已将完整接力上下文复制到剪贴板！（共 $($packed.Length) 字符，内联 $inlinedCount 个引用文件，跳过大文件 $skippedCount 个）" -ForegroundColor Green
+    Write-Host "[成功] 已将完整接力上下文复制到剪贴板！" -ForegroundColor Green
+    Write-Host "       统计: $($packed.Length) 字符 | 粗略估算约 $estTokens tokens | 内联产出 $inlinedCount 个 | 代码切片 $sliceCount 处 | 跳过大文件 $skippedCount 个" -ForegroundColor DarkGray
     Write-Host "       现在可直接打开 Gemini 桌面端（Alt + Space）或网页版，Ctrl + V 粘贴发送即可。" -ForegroundColor Yellow
 } elseif ($noClip) {
-    Write-Host "[完成] 已打包上下文（共 $($packed.Length) 字符，内联 $inlinedCount 个引用文件，跳过大文件 $skippedCount 个），按 --no-clip 未写入剪贴板。" -ForegroundColor Cyan
+    Write-Host "[完成] 已打包上下文（$($packed.Length) 字符 | 粗略估算约 $estTokens tokens | 内联 $inlinedCount | 切片 $sliceCount | 跳过 $skippedCount），按 --no-clip 未写入剪贴板。" -ForegroundColor Cyan
 } else {
     Write-Host "[提示] 未能写入剪贴板，请使用 --out 参数输出到文件后手动复制。" -ForegroundColor Yellow
+}
+
+if ($blockedSlices -gt 0) {
+    Write-Host "[安全] 已拦截 $blockedSlices 个越界或绝对路径引用。" -ForegroundColor Yellow
+}
+if ($packed.Length -gt $budget) {
+    Write-Host "[提示] 当前打包共 $($packed.Length) 字符（粗略估算约 $estTokens tokens），已超过预设预算 $budget 字符，建议缩小代码切片范围或把长文移到 outputs/。" -ForegroundColor Yellow
 }
 exit 0

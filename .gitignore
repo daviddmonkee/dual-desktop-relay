@@ -17,3 +17,4 @@ outputs/*.tmp
 .handoff.bak
 .handoff-history/
 .handoff-slots/
+.relay-quota.json
