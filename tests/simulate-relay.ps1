@@ -30,7 +30,7 @@ function Test-Case {
         [string]$Name,
         [scriptblock]$Body
     )
-    Write-Host "[$Index/22] $Name ..." -NoNewline
+    Write-Host "[$Index/25] $Name ..." -NoNewline
     & $Body
     Write-Host " PASS" -ForegroundColor Green
 }
@@ -723,8 +723,124 @@ try {
         Assert-True ($dashOut -match "当前槽位\s*:\s*\[slot-c\]") "看板未正确识别当前槽位 slot-c: $dashOut"
     }
 
+    # 23. 跨槽位回执与 .handoff.bak 彻底防串槽测试
+    Test-Case 23 "模拟跨槽位回执拦截与切槽回滚彻底防串槽" {
+        $isoSlotRoot = Join-Path $sandboxDir "iso-slot-test"
+        New-Item -ItemType Directory -Force -Path $isoSlotRoot | Out-Null
+        foreach ($bat in @("init-dual-relay.bat", "save-handoff.bat", "slot.bat", "rollback-handoff.bat")) {
+            Copy-Item (Join-Path $repoRoot $bat) $isoSlotRoot
+        }
+
+        Push-Location $isoSlotRoot
+        try {
+            & cmd.exe /c "init-dual-relay.bat --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "初始化失败"
+
+            # 此时 default 槽位没有任何历史快照
+            & cmd.exe /c "slot.bat use slot-b --no-clip --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "切到 slot-b 失败"
+
+            $bWrite = Join-Path $isoSlotRoot "b-write.txt"
+            [IO.File]::WriteAllText($bWrite, "# 环境与任务回执 (HANDOFF)`n- **目标槽位**：slot-b`n- **当前总目标**：SLOT_B_ONLY`n", $utf8NoBom)
+            & cmd.exe /c "save-handoff.bat --from `"$bWrite`" --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "slot-b 写回失败"
+
+            # 模拟迟到的 slot-a 回执试图写入 slot-b（应被拦截）
+            $lateA = Join-Path $isoSlotRoot "late-a.txt"
+            [IO.File]::WriteAllText($lateA, "# 环境与任务回执 (HANDOFF)`n- **目标槽位**：slot-a`n- **当前总目标**：LATE_FROM_A`n", $utf8NoBom)
+            & cmd.exe /c "save-handoff.bat --from `"$lateA`" --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -ne 0) "迟到的 slot-a 回执未被拦截"
+            $stillB = [IO.File]::ReadAllText((Join-Path $isoSlotRoot "HANDOFF.md"), [Text.Encoding]::UTF8)
+            Assert-True ($stillB -match "SLOT_B_ONLY") "拦截失败导致 slot-b 被破坏"
+
+            # 切回 default（default 从未写回过），尝试 --latest 绝不能恢复出 slot-b 的旧备份
+            & cmd.exe /c "slot.bat use default --no-clip --no-pause" | Out-Null
+            & cmd.exe /c "rollback-handoff.bat --latest --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -ne 0) "default 无历史时不应错误回滚出 slot-b 的全局备份"
+        } finally {
+            Pop-Location
+        }
+    }
+
+    # 24. 紧贴中文 Token 脱敏 + github_pat_ + 看板水位与实包一致校验
+    Test-Case 24 "模拟紧贴中文脱敏与看板水位和实包字符数一致" {
+        $srcDir = Join-Path $testRoot "src"
+        $tightGh = "ghp_" + "TightChineseToken1234567890123456789"
+        $tightPat = "github_pat_" + "11ABCDEFG0123456789_AbCdEfGhIjKlMnOpQrSt"
+        [IO.File]::WriteAllText((Join-Path $srcDir "tight.ts"), "配置密钥：${tightGh}完毕`n备用：${tightPat}结束`n", $utf8NoBom)
+
+        $tightHandoff = @'
+# 环境与任务回执 (HANDOFF)
+- **最后执行端**：Antigravity 桌面端
+- **目标槽位**：slot-c
+- **当前总目标**：验证水位一致与紧贴中文脱敏
+- **涉及关键文件**：
+  - `src/tight.ts:1-2` — 密钥样本
+- **下一步要做的事**：核对脱敏。
+'@
+        [IO.File]::WriteAllText((Join-Path $testRoot "HANDOFF.md"), ($tightHandoff -replace "`r`n", "`n") + "`n", $utf8NoBom)
+
+        $tightOut = Join-Path $testRoot "packed tight.txt"
+        Push-Location $testRoot
+        try {
+            & cmd.exe /c "pack-prompt.bat --out `"$tightOut`" --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "pack-prompt tight 失败"
+            $dashTight = (& cmd.exe /c "relay.bat status --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0) "relay.bat status 失败"
+        } finally {
+            Pop-Location
+        }
+
+        $tightTxt = [IO.File]::ReadAllText($tightOut, [Text.Encoding]::UTF8)
+        Assert-True ($tightTxt -notmatch "TightChineseToken" -and $tightTxt -notmatch "11ABCDEFG0123456789") "紧贴中文的 GitHub Token 未脱敏"
+        $actualChars = $tightTxt.Length
+        Assert-True ($dashTight -match "\($actualChars / 24000 字符") "看板字符数与实包 $actualChars 不一致: $dashTight"
+    }
+
+    # 25. Windows Junction 重解析点路径穿越真实拦截测试
+    Test-Case 25 "模拟 Windows 目录 Junction 重解析点越界读取拦截" {
+        $outsideVault = Join-Path $sandboxDir "outside-vault"
+        New-Item -ItemType Directory -Force -Path $outsideVault | Out-Null
+        [IO.File]::WriteAllText((Join-Path $outsideVault "vault.md"), "VAULT_SECRET_DATA`n", $utf8NoBom)
+
+        $juncLink = Join-Path $testRoot "outputs\linked-vault"
+        & cmd.exe /c "mklink /J `"$juncLink`" `"$outsideVault`"" | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) "创建测试用目录 Junction 失败"
+
+        $juncHandoff = @'
+# 环境与任务回执 (HANDOFF)
+- **最后执行端**：Antigravity 桌面端
+- **目标槽位**：slot-c
+- **当前总目标**：测试 Junction 拦截
+- **已完成事项**：
+  - [x] 引用 `outputs/linked-vault/vault.md`
+- **涉及关键文件**：
+  - `outputs/linked-vault/vault.md:1-1` — 重解析点诱饵
+- **下一步要做的事**：确认被拦截。
+'@
+        [IO.File]::WriteAllText((Join-Path $testRoot "HANDOFF.md"), ($juncHandoff -replace "`r`n", "`n") + "`n", $utf8NoBom)
+
+        $juncOut = Join-Path $testRoot "packed junc.txt"
+        Push-Location $testRoot
+        try {
+            $juncStdout = (& cmd.exe /c "pack-prompt.bat --out `"$juncOut`" --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0) "pack-prompt junction 执行异常"
+            $dashJunc = (& cmd.exe /c "relay.bat status --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0) "relay.bat status junction 执行异常"
+        } finally {
+            Pop-Location
+            if (Test-Path -LiteralPath $juncLink) {
+                & cmd.exe /c "rmdir `"$juncLink`"" | Out-Null
+            }
+        }
+
+        $juncPacked = [IO.File]::ReadAllText($juncOut, [Text.Encoding]::UTF8)
+        Assert-True ($juncPacked -notmatch "VAULT_SECRET_DATA") "Junction 重解析点防护失效，泄露了外部文件"
+        Assert-True ($juncStdout -match "已拦截" -and $dashJunc -match "拦截") "未报告拦截 Junction 统计"
+    }
+
     Write-Host ""
-    Write-Host "[ALL 22 SIMULATION TESTS PASSED]" -ForegroundColor Green
+    Write-Host "[ALL 25 SIMULATION TESTS PASSED]" -ForegroundColor Green
     exit 0
 }
 finally {

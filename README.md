@@ -13,8 +13,8 @@
 
 本项目是一套 **Markdown 交接约定 + 离线文本辅助脚本**，围绕官方客户端既有能力组织工作流：
 
-* **纯本地零侵入**：所有脚本仅读写本地目录文本与系统剪贴板，**不修改或解包客户端 `app.asar`、不做 CDP 注入、不探测应用进程、不读取 Cookie 或账号凭据，也不主动发起网络请求**（请避免给 `--from` / `--out` 传入外部网络共享路径）。
-* **隐私防误泄保护**：`pack-prompt.bat` 在打包发送给网页端前，默认自动对常见 API Key / 私钥特征做本地脱敏（替换为 `[REDACTED_SECRET]`，可用 `--no-redact` 关闭）。
+* **纯本地零侵入**：脚本自身不修改或解包客户端 `app.asar`、不做 CDP 注入、不探测应用进程、不读取 Cookie 或账号凭据，也不主动发起网络请求（`--from` / `--out` / `--watch-file` 允许传入外部路径，请勿传入不可信网络共享路径）。
+* **隐私防误泄保护**：`pack-prompt.bat` 在打包发送给网页端前，默认对常见 API Key / GitHub PAT（含 `github_pat_`）与 PEM 私钥做本地脱敏（替换为 `[REDACTED_SECRET]`，可用 `--no-redact` 关闭）；直接上传或经 Google Drive 同步的文件不在打包扫描范围内。
 * **如何减少额度浪费**：把不需要改本地文件的方案讨论、代码审阅和长文草稿分流给 Gemini 消费端；交接时通过 `file:start-end` 精确切片只带出需要的代码，并用 `relay.bat` 查看本地上下文水位，避免每次恢复对话都整文件盲读。
 
 ---
@@ -76,7 +76,7 @@ dual-desktop-relay/
 ├── outputs/                               # 超过 100 行的方案、草稿或报告放这里
 │   └── .gitkeep
 ├── tests/
-│   └── simulate-relay.ps1                 # 22 项端到端本地模拟测试套件
+│   └── simulate-relay.ps1                 # 25 项端到端本地模拟测试套件
 ├── .github/workflows/ci.yml               # GitHub Actions Windows 自动模拟测试
 ├── .gitattributes                         # 强制 .bat 保持 CRLF，文档保持 LF
 ├── .gitignore
@@ -118,7 +118,7 @@ dual-desktop-relay/
 
 ## 本地模拟测试
 
-仓库内置了 **22 项端到端模拟测试**（覆盖编码/CRLF 体检、含空格中文与 `&` 特殊路径传参、`--force` 重置、防误覆盖、打包提示词回流拦截、围栏剥离与原子写入、槽位级历史防串槽回滚、`--git-commit` 隔离与非 Git 降级、行号切片与重解析点防护、敏感密钥脱敏与 `--no-redact`、`relay.bat` 看板以及冷却计时全流程）：
+仓库内置了 **25 项端到端模拟测试**（覆盖编码/CRLF 体检、含空格中文与 `&` 路径传参、`--force` 重置、防误覆盖、打包提示词与跨槽位回执拦截、围栏剥离与 `File.Replace` 替换写入、槽位级历史与 `.handoff.bak` 隔离回滚、`--git-commit` 隔离与非 Git 降级、行号切片与 Windows Junction 重解析点拦截、紧贴中文密钥脱敏与 `--no-redact`、`relay.bat` 看板与实包水位一致性以及冷却计时全流程）：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\simulate-relay.ps1

@@ -36,6 +36,7 @@ for ($idx = 1; $idx -le $argc; $idx++) {
 
 $fromFile = $null
 $gitCommit = $false
+$ignoreSlot = $false
 for ($i = 0; $i -lt $tokens.Count; $i++) {
     if ($tokens[$i] -eq "--from") {
         if (($i + 1) -ge $tokens.Count -or $tokens[$i + 1] -match '^--') {
@@ -46,6 +47,8 @@ for ($i = 0; $i -lt $tokens.Count; $i++) {
         $i++
     } elseif ($tokens[$i] -eq "--git-commit") {
         $gitCommit = $true
+    } elseif ($tokens[$i] -eq "--ignore-slot") {
+        $ignoreSlot = $true
     }
 }
 
@@ -66,6 +69,12 @@ function Write-AtomicUtf8File {
     $tmpPath = Join-Path $parent (".handoff.tmp.{0}.{1}" -f $PID, ([guid]::NewGuid().ToString("N").Substring(0, 6)))
     try {
         [IO.File]::WriteAllText($tmpPath, $Content, $utf8NoBom)
+        if (Test-Path -LiteralPath $TargetPath) {
+            try {
+                [IO.File]::Replace($tmpPath, $TargetPath, $null, $true)
+                return
+            } catch {}
+        }
         try {
             Move-Item -LiteralPath $tmpPath -Destination $TargetPath -Force -ErrorAction Stop
         } catch {
@@ -127,13 +136,23 @@ if (-not $hasHeader -or $isPackedPrompt -or -not $hasField) {
 }
 
 $currSlot = Get-CurrentSlotName
+if (-not $ignoreSlot -and $normalized -match '(?m)^-\s*\*\*(?:目标槽位|Target Slot)\*\*[：:]\s*([^\r\n]+)$') {
+    $declaredSlot = $Matches[1].Trim()
+    if (-not [string]::IsNullOrWhiteSpace($declaredSlot) -and $declaredSlot -ne $currSlot) {
+        Write-Host "[错误] 回执声明的目标槽位为 [$declaredSlot]，但当前激活槽位为 [$currSlot]，已拦截防止串槽覆盖（强行写入可加 --ignore-slot）。" -ForegroundColor Red
+        exit 1
+    }
+}
+
 $handoffPath = Join-Path $baseDir "HANDOFF.md"
 $backupPath = Join-Path $baseDir ".handoff.bak"
 $historyDir = Join-Path (Join-Path $baseDir ".handoff-history") $currSlot
+$slotBackupPath = Join-Path $historyDir ".handoff.bak"
 
 if (Test-Path -LiteralPath $handoffPath) {
-    Copy-Item -LiteralPath $handoffPath -Destination $backupPath -Force
     New-Item -ItemType Directory -Force -Path $historyDir | Out-Null
+    Copy-Item -LiteralPath $handoffPath -Destination $slotBackupPath -Force
+    Copy-Item -LiteralPath $handoffPath -Destination $backupPath -Force
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss-fff"
     $suffix = 1
     $histPath = Join-Path $historyDir ("{0}-{1:D3}-HANDOFF.md" -f $stamp, $suffix)

@@ -58,6 +58,12 @@ function Write-AtomicUtf8File {
     $tmpPath = Join-Path $parent (".handoff.tmp.{0}.{1}" -f $PID, ([guid]::NewGuid().ToString("N").Substring(0, 6)))
     try {
         [IO.File]::WriteAllText($tmpPath, $Content, $utf8NoBom)
+        if (Test-Path -LiteralPath $TargetPath) {
+            try {
+                [IO.File]::Replace($tmpPath, $TargetPath, $null, $true)
+                return
+            } catch {}
+        }
         try {
             Move-Item -LiteralPath $tmpPath -Destination $TargetPath -Force -ErrorAction Stop
         } catch {
@@ -160,6 +166,7 @@ function Use-Slot {
 # 环境与任务回执 (HANDOFF)
 - **最后执行端**：槽位初始化 [$Name]
 - **更新时间**：$nowStr
+- **目标槽位**：$Name
 - **当前总目标**：在此填写槽位 [$Name] 的核心任务
 - **已完成事项**：
   - [x] 创建任务槽位 [$Name]

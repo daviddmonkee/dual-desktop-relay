@@ -59,21 +59,6 @@ function Get-CurrentSlotName {
     return "default"
 }
 
-function Read-SafeChars {
-    param([string]$Path, [int]$MaxLines = 300)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return "" }
-    $lines = New-Object System.Collections.Generic.List[string]
-    $reader = New-Object System.IO.StreamReader($Path, [Text.Encoding]::UTF8, $true)
-    try {
-        while (-not $reader.EndOfStream -and $lines.Count -lt $MaxLines) {
-            $lines.Add($reader.ReadLine())
-        }
-    } finally {
-        $reader.Dispose()
-    }
-    return ($lines -join "`n")
-}
-
 function Show-Dashboard {
     $currSlot = Get-CurrentSlotName
     $slotsDir = Join-Path $baseDir ".handoff-slots"
@@ -108,44 +93,32 @@ function Show-Dashboard {
         }
     }
 
-    # 粗略统计引用的产出文件与代码切片体量（仅纯本地只读估算）
-    $extraChars = 0
-    $extraTok = 0
-    $baseFull = ([IO.Path]::GetFullPath($baseDir)).TrimEnd('\') + '\'
-    if ($handoffTxt) {
-        foreach ($m in [regex]::Matches($handoffTxt, '(?i)outputs[/\\]([^\r\n`*?"<>|]+?\.md)(?=[`\s\)\],，。；;]|$)')) {
-            $rel = "outputs\" + ($m.Groups[1].Value.Trim() -replace '/', '\')
-            if ($rel -notmatch '\.\.') {
-                $fullRef = [IO.Path]::GetFullPath((Join-Path $baseFull $rel))
-                if ($fullRef.StartsWith($baseFull, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $fullRef -PathType Leaf)) {
-                    $sample = Read-SafeChars -Path $fullRef -MaxLines 300
-                    $extraChars += $sample.Length
-                    $extraTok += (Estimate-Tokens -Text $sample)
-                }
+    # 直接调用 pack-prompt.bat --preview，保证水位与实际打包、重解析点防护 100% 一致
+    $packChars = $geminiTxt.Length + $handoffTxt.Length
+    $packTok = $geminiTok + $handoffTok
+    $extraMeta = ""
+    $packBat = Join-Path $baseDir "pack-prompt.bat"
+    if ((Test-Path -LiteralPath $geminiPath) -and (Test-Path -LiteralPath $handoffPath) -and (Test-Path -LiteralPath $packBat)) {
+        Push-Location $baseDir
+        try {
+            $prevOut = (& cmd.exe /c "`"$packBat`" --preview --no-pause" 2>$null | Out-String)
+            if ($LASTEXITCODE -eq 0 -and $prevOut -match 'PREVIEW_STATS\|chars=(\d+)\|tokens=(\d+)\|inlined=(\d+)\|slices=(\d+)\|skipped=(\d+)\|redacted=(\d+)\|blocked=(\d+)') {
+                $packChars = [int]$Matches[1]
+                $packTok = [int]$Matches[2]
+                $extraMeta = " | 内联 $($Matches[3]) 产出 / $($Matches[4]) 切片"
+                if ([int]$Matches[6] -gt 0) { $extraMeta += " | 脱敏 $($Matches[6])" }
+                if ([int]$Matches[7] -gt 0) { $extraMeta += " | 拦截 $($Matches[7])" }
             }
-        }
-        foreach ($m in [regex]::Matches($handoffTxt, '`([^`\r\n:]+):(\d+)-(\d+)`')) {
-            $relRaw = $m.Groups[1].Value.Trim()
-            $sLine = 0; $eLine = 0
-            if (-not [int]::TryParse($m.Groups[2].Value, [ref]$sLine) -or -not [int]::TryParse($m.Groups[3].Value, [ref]$eLine)) { continue }
-            if ($relRaw -match '://' -or $relRaw -match '^\s*[/\\]' -or $relRaw -match '^[A-Za-z]:' -or $relRaw -match '\.\.') { continue }
-            $fullSlice = [IO.Path]::GetFullPath((Join-Path $baseFull ($relRaw -replace '/', '\').TrimStart('\')))
-            if ($fullSlice.StartsWith($baseFull, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $fullSlice -PathType Leaf)) {
-                $sample = Read-SafeChars -Path $fullSlice -MaxLines ([Math]::Min(200, [Math]::Max(1, $eLine - $sLine + 1)))
-                $extraChars += $sample.Length
-                $extraTok += (Estimate-Tokens -Text $sample)
-            }
+        } finally {
+            Pop-Location
         }
     }
 
-    $packChars = $geminiTxt.Length + $handoffTxt.Length + $extraChars
-    $packTok = $geminiTok + $handoffTok + $extraTok
     $budgetRef = 24000
     $pct = [int][Math]::Min(100, [Math]::Round(($packChars * 100.0) / $budgetRef))
     $filled = [int][Math]::Min(10, [Math]::Round(($pct / 10.0)))
     $bar = ("#" * $filled) + ("." * (10 - $filled))
 
-    # 历史快照统计
     $histRoot = Join-Path $baseDir ".handoff-history"
     $slotHistDir = Join-Path $histRoot $currSlot
     $histCount = 0
@@ -155,7 +128,6 @@ function Show-Dashboard {
         $histCount = @(Get-ChildItem -LiteralPath $histRoot -Filter "*-HANDOFF.md" -File).Count
     }
 
-    # 冷却状态读取
     $quotaFile = Join-Path $baseDir ".relay-quota.json"
     $quotaDesc = "无本地冷却记录"
     $quotaColor = "Green"
@@ -187,7 +159,7 @@ function Show-Dashboard {
     Write-Host "当前目标  : $goalSummary" -ForegroundColor White
     Write-Host "协议底座  : GEMINI.md (~$geminiTok tokens) + SKILL.md (~$skillTok tokens)" -ForegroundColor DarkGray
     Write-Host "当前回执  : HANDOFF.md ($handoffLines / 80 行, ~$handoffTok tokens)" -ForegroundColor White
-    Write-Host ("打包水位  : [{0}] {1}% ({2} / {3} 字符, 粗略估算 ~{4} tokens)" -f $bar, $pct, $packChars, $budgetRef, $packTok) -ForegroundColor $(if ($pct -ge 85) { "Yellow" } else { "Cyan" })
+    Write-Host ("打包水位  : [{0}] {1}% ({2} / {3} 字符, 粗略估算 ~{4} tokens{5})" -f $bar, $pct, $packChars, $budgetRef, $packTok, $extraMeta) -ForegroundColor $(if ($pct -ge 85) { "Yellow" } else { "Cyan" })
     Write-Host "冷却备忘  : $quotaDesc" -ForegroundColor $quotaColor
 
     if (-not (Test-Path -LiteralPath $geminiPath) -or -not (Test-Path -LiteralPath $handoffPath)) {

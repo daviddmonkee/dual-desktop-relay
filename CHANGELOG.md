@@ -1,5 +1,14 @@
 # Changelog
 
+## [v0.5.0] - 2026-12-02
+
+### Fixed & Improved
+- **彻底解决跨槽回执与备份串槽**：`GEMINI.md` / `slot.bat` 模板新增可选 `目标槽位` 字段；`save-handoff.bat` 与 `watch-handoff.bat` 写回时校验声明槽位与当前激活槽位一致（`--ignore-slot` 可强制写入），并将 `.handoff.bak` 按槽位隔离存入 `.handoff-history/<slot>/.handoff.bak`，`rollback-handoff.bat` 绝不误恢复其他槽位的备份。
+- **真正原子替换写入**：`Write-AtomicUtf8File` 在目标已存在时优先调用 `[IO.File]::Replace(...)`（Win32 `ReplaceFileW`），避免先删后移产生空窗期。
+- **统一看板与打包预览口径**：`pack-prompt.bat` 新增 `--preview` 只读模式并检查根目录规则文件的重解析点；`relay.bat status` 直接调用 `--preview` 展示精确水位，同时保护单行 ≤4000 字符流式读取。
+- **加固脱敏规则**：`pack-prompt.bat` 支持紧贴中文的 GitHub Token 与 `github_pat_` 脱敏，PEM 私钥改用同类型标记与有界匹配防跨段吞噬和正则回溯。
+- **25 项模拟测试与文档对齐**：`tests/simulate-relay.ps1` 扩充至 25 项（新增跨槽拦截、紧贴中文脱敏与看板水位一致、Windows Junction 重解析点真实拦截测试），修正中英文 README 表述细节。
+
 ## [v0.4.0] - 2026-12-02
 
 ### Added

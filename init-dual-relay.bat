@@ -66,12 +66,13 @@ $geminiMd = @'
 - **如果你是 Antigravity 桌面端**：收到“交接 / 限流 / 保存进度”等指令时，直接覆盖更新根目录的 `HANDOFF.md`。
 - **如果你是 Gemini 桌面端或网页版**：本轮告一段落、准备切回 Antigravity 时，必须在回复末尾附带一段完整的 `HANDOFF.md` Markdown 代码块，方便用户复制后通过 `save-handoff.bat` 或 `watch-handoff.bat` 写回本地。
 
-统一格式如下：
+统一格式如下（`目标槽位` 为可选防串槽字段，多槽位切换时建议保留）：
 
 ```markdown
 # 环境与任务回执 (HANDOFF)
 - **最后执行端**：Gemini 桌面端 / 网页版
 - **更新时间**：YYYY-MM-DD HH:MM
+- **目标槽位**：default
 - **当前总目标**：一句话说明正在推进的事情
 - **已完成事项**：
   - [x] 具体完成项（长产出路径：`outputs/xxx.md`）

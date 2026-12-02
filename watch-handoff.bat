@@ -74,6 +74,12 @@ function Write-AtomicUtf8File {
     $tmpPath = Join-Path $parent (".handoff.tmp.{0}.{1}" -f $PID, ([guid]::NewGuid().ToString("N").Substring(0, 6)))
     try {
         [IO.File]::WriteAllText($tmpPath, $Content, $utf8NoBom)
+        if (Test-Path -LiteralPath $TargetPath) {
+            try {
+                [IO.File]::Replace($tmpPath, $TargetPath, $null, $true)
+                return
+            } catch {}
+        }
         try {
             Move-Item -LiteralPath $tmpPath -Destination $TargetPath -Force -ErrorAction Stop
         } catch {
@@ -223,11 +229,22 @@ while ($maxPolls -le 0 -or $pollCount -lt $maxPolls) {
     if ($null -eq $parsed) { continue }
 
     $currSlot = Get-CurrentSlotName
+    if ($parsed -match '(?m)^-\s*\*\*(?:目标槽位|Target Slot)\*\*[：:]\s*([^\r\n]+)$') {
+        $declaredSlot = $Matches[1].Trim()
+        if (-not [string]::IsNullOrWhiteSpace($declaredSlot) -and $declaredSlot -ne $currSlot) {
+            $tsSkip = Get-Date -Format "HH:mm:ss"
+            Write-Host "[$tsSkip] [忽略] 剪贴板回执属于槽位 [$declaredSlot]，与当前槽位 [$currSlot] 不符，已拦截防串槽。" -ForegroundColor Yellow
+            continue
+        }
+    }
+
     $historyDir = Join-Path (Join-Path $baseDir ".handoff-history") $currSlot
+    $slotBackupPath = Join-Path $historyDir ".handoff.bak"
 
     if (Test-Path -LiteralPath $handoffPath) {
-        Copy-Item -LiteralPath $handoffPath -Destination $backupPath -Force
         New-Item -ItemType Directory -Force -Path $historyDir | Out-Null
+        Copy-Item -LiteralPath $handoffPath -Destination $slotBackupPath -Force
+        Copy-Item -LiteralPath $handoffPath -Destination $backupPath -Force
         $stamp = Get-Date -Format "yyyyMMdd-HHmmss-fff"
         $suffix = 1
         $histPath = Join-Path $historyDir ("{0}-{1:D3}-HANDOFF.md" -f $stamp, $suffix)

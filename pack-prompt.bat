@@ -37,6 +37,7 @@ for ($idx = 1; $idx -le $argc; $idx++) {
 $outFile = $null
 $noClip = $false
 $noRedact = $false
+$previewMode = $false
 $budget = 24000
 for ($i = 0; $i -lt $tokens.Count; $i++) {
     if ($tokens[$i] -eq "--out") {
@@ -58,6 +59,8 @@ for ($i = 0; $i -lt $tokens.Count; $i++) {
         $noClip = $true
     } elseif ($tokens[$i] -eq "--no-redact") {
         $noRedact = $true
+    } elseif ($tokens[$i] -eq "--preview") {
+        $previewMode = $true
     }
 }
 
@@ -103,6 +106,7 @@ function Read-StreamSlice {
     $collected = New-Object System.Collections.Generic.List[string]
     $hasMore = $false
     $currentNo = 0
+    $maxSingleLine = 4000
     $reader = New-Object System.IO.StreamReader($FilePath, [Text.Encoding]::UTF8, $true)
     try {
         while (-not $reader.EndOfStream) {
@@ -110,6 +114,9 @@ function Read-StreamSlice {
             $currentNo++
             if ($currentNo -lt $StartLine) { continue }
             if ($collected.Count -lt $MaxLines) {
+                if ($null -ne $line -and $line.Length -gt $maxSingleLine) {
+                    $line = $line.Substring(0, $maxSingleLine) + "...[单行过长已截断]"
+                }
                 $collected.Add($line)
             } else {
                 $hasMore = $true
@@ -127,6 +134,12 @@ function Read-StreamSlice {
 }
 
 $baseFull = ([IO.Path]::GetFullPath($baseDir)).TrimEnd('\') + '\'
+if (-not (Test-NoReparsePointUnderBase -CandidateFull $geminiPath -BaseFull $baseFull) -or
+    -not (Test-NoReparsePointUnderBase -CandidateFull $handoffPath -BaseFull $baseFull)) {
+    Write-Host "[安全] 根目录 GEMINI.md 或 HANDOFF.md 为重解析点/符号链接，已拒绝读取。" -ForegroundColor Red
+    exit 1
+}
+
 $geminiText = ([IO.File]::ReadAllText($geminiPath, [Text.Encoding]::UTF8) -replace "`r`n", "`n").Trim()
 $handoffText = ([IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8) -replace "`r`n", "`n").Trim()
 
@@ -237,15 +250,15 @@ foreach ($sl in $sliceList) {
 
 $packed = ($sb.ToString() -replace "`r`n", "`n").TrimEnd() + "`n"
 
-# 本地敏感信息自动脱敏扫描
+# 本地敏感信息自动脱敏扫描（紧贴中文也生效，支持 github_pat_ 与同类型 PEM 防回溯）
 $script:redactCount = 0
 if (-not $noRedact) {
     $secretPatterns = @(
-        '(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
-        'AIza[0-9A-Za-z\-_]{35}',
-        '\bsk-[A-Za-z0-9\-_]{20,}\b',
-        '\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b',
-        '\bAKIA[0-9A-Z]{16}\b'
+        '-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]{1,8192}?-----END \1-----',
+        '(?<![A-Za-z0-9_\-])AIza[0-9A-Za-z\-_]{35,}(?![A-Za-z0-9_\-])',
+        '(?<![A-Za-z0-9_\-])sk-(?:proj-|svcacct-)?[A-Za-z0-9\-_]{20,}(?![A-Za-z0-9_\-])',
+        '(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})(?![A-Za-z0-9_])',
+        '(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])'
     )
     foreach ($sp in $secretPatterns) {
         $packed = [regex]::Replace($packed, $sp, {
@@ -259,6 +272,12 @@ if (-not $noRedact) {
 $nonAsciiCount = ([regex]::Matches($packed, '[^\x00-\x7F]')).Count
 $asciiCount = $packed.Length - $nonAsciiCount
 $estTokens = [int][Math]::Ceiling($nonAsciiCount * 1.2 + $asciiCount / 4.0)
+
+if ($previewMode) {
+    Write-Output "PREVIEW_STATS|chars=$($packed.Length)|tokens=$estTokens|inlined=$inlinedCount|slices=$sliceCount|skipped=$skippedCount|redacted=$script:redactCount|blocked=$blockedPaths"
+    exit 0
+}
+
 $redactLabel = if ($noRedact) { "脱敏关闭" } else { "脱敏 $script:redactCount 处" }
 
 if ($outFile) {

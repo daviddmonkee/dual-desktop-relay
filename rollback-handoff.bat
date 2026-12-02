@@ -70,6 +70,12 @@ function Write-AtomicUtf8File {
     $tmpPath = Join-Path $parent (".handoff.tmp.{0}.{1}" -f $PID, ([guid]::NewGuid().ToString("N").Substring(0, 6)))
     try {
         [IO.File]::WriteAllText($tmpPath, $Content, $utf8NoBom)
+        if (Test-Path -LiteralPath $TargetPath) {
+            try {
+                [IO.File]::Replace($tmpPath, $TargetPath, $null, $true)
+                return
+            } catch {}
+        }
         try {
             Move-Item -LiteralPath $tmpPath -Destination $TargetPath -Force -ErrorAction Stop
         } catch {
@@ -87,6 +93,20 @@ $handoffPath = Join-Path $baseDir "HANDOFF.md"
 $backupPath = Join-Path $baseDir ".handoff.bak"
 $historyRoot = Join-Path $baseDir ".handoff-history"
 $slotHistoryDir = Join-Path $historyRoot $currSlot
+$slotBackupPath = Join-Path $slotHistoryDir ".handoff.bak"
+
+$hasOtherSlotHistory = $false
+if (Test-Path -LiteralPath $historyRoot) {
+    $otherDirs = @(Get-ChildItem -LiteralPath $historyRoot -Directory | Where-Object { $_.Name -ne "default" })
+    if ($otherDirs.Count -gt 0) { $hasOtherSlotHistory = $true }
+}
+
+$usableFallbackBak = $null
+if (Test-Path -LiteralPath $slotBackupPath) {
+    $usableFallbackBak = $slotBackupPath
+} elseif ($currSlot -eq "default" -and -not $hasOtherSlotHistory -and (Test-Path -LiteralPath $backupPath)) {
+    $usableFallbackBak = $backupPath
+}
 
 $historyFiles = @()
 if (Test-Path -LiteralPath $slotHistoryDir) {
@@ -139,8 +159,8 @@ if ($useLatest) {
     if ($historyFiles.Count -gt 0) {
         Restore-Snapshot -SourceFile $historyFiles[0].FullName -Label $historyFiles[0].Name
         exit 0
-    } elseif ($currSlot -eq "default" -and (Test-Path -LiteralPath $backupPath)) {
-        Restore-Snapshot -SourceFile $backupPath -Label ".handoff.bak"
+    } elseif ($usableFallbackBak) {
+        Restore-Snapshot -SourceFile $usableFallbackBak -Label (Split-Path -Leaf $usableFallbackBak)
         exit 0
     } else {
         Write-Host "[错误] 槽位 [$currSlot] 未找到任何历史快照或可用备份。" -ForegroundColor Red
@@ -159,10 +179,10 @@ if ($null -ne $targetIndex) {
 }
 
 if ($historyFiles.Count -eq 0) {
-    if ($currSlot -eq "default" -and (Test-Path -LiteralPath $backupPath)) {
-        $ans = (Read-Host "暂无 .handoff-history 快照，发现 .handoff.bak，是否回滚？(Y/n)").Trim()
+    if ($usableFallbackBak) {
+        $ans = (Read-Host "暂无 .handoff-history 快照，发现可用备份，是否回滚？(Y/n)").Trim()
         if ($ans -eq "" -or $ans -match '^(y|yes)$') {
-            Restore-Snapshot -SourceFile $backupPath -Label ".handoff.bak"
+            Restore-Snapshot -SourceFile $usableFallbackBak -Label (Split-Path -Leaf $usableFallbackBak)
         }
         exit 0
     }

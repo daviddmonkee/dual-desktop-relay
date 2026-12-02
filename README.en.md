@@ -13,8 +13,8 @@ A lightweight local state and handoff setup for Windows users switching between 
 
 This repository is a **Markdown handoff convention + offline local text helpers**, built around normal use of official clients:
 
-* **Local, non-invasive by design**: All scripts only read/write text files in your project folder and the Windows clipboard. **Zero `app.asar` patching, zero CDP injection, zero process inspection, zero cookie/credential reading, and zero outbound network requests** (avoid passing remote UNC paths to `--from`/`--out`).
-* **Secret redaction before paste**: `pack-prompt.bat` scans packed context for common API keys and private key blocks by default and replaces them with `[REDACTED_SECRET]` (pass `--no-redact` to disable).
+* **Local, non-invasive by design**: The scripts themselves make **zero `app.asar` patching, zero CDP injection, zero process inspection, zero cookie/credential reading, and zero outbound network requests** (`--from`, `--out`, and `--watch-file` accept external paths; avoid untrusted UNC paths).
+* **Secret redaction before paste**: `pack-prompt.bat` scans packed context for common API keys, GitHub PATs (`ghp_`/`github_pat_`), and PEM private keys by default and replaces them with `[REDACTED_SECRET]` (pass `--no-redact` to disable; Drive-synced or manually uploaded files bypass `pack-prompt.bat`).
 * **How it saves quota**: Keep non-editing work (brainstorming, doc drafting, code review) in Gemini consumer chat, pass targeted `file:start-end` slices on handoff, and monitor local handoff water-level via `relay.bat` instead of reading whole files repeatedly.
 
 ---
@@ -76,7 +76,7 @@ dual-desktop-relay/
 ├── outputs/                               # Long drafts, reports, or plans (> 100 lines)
 │   └── .gitkeep
 ├── tests/
-│   └── simulate-relay.ps1                 # 22-case end-to-end simulation test suite
+│   └── simulate-relay.ps1                 # 25-case end-to-end simulation test suite
 ├── .github/workflows/ci.yml               # GitHub Actions Windows CI
 ├── .gitattributes                         # Enforce CRLF for .bat and LF for markdown/text
 ├── .gitignore
@@ -113,7 +113,7 @@ Place these files in your Google Drive mirrored folder (or copy the `.bat` files
 
 ## Local Simulation Tests
 
-Run the **22-case** simulation suite locally (runs inside a temporary directory and restores plain-text clipboard content on exit):
+Run the **25-case** simulation suite locally (runs inside a temporary directory and restores plain-text clipboard content on exit):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\simulate-relay.ps1
