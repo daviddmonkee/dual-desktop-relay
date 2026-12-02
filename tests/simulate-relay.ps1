@@ -544,11 +544,11 @@ try {
         [IO.File]::WriteAllText($handoffPath, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：KEEP_BEFORE_PACK_GUARD`n", $utf8NoBom)
 
         $packedSample = Join-Path $testRoot "packed sample.txt"
-        & cmd.exe /c "pushd `"$testRoot`" && pack-prompt.bat --out `"$packedSample`" --no-pause && popd" | Out-Null
-        Assert-True ($LASTEXITCODE -eq 0) "生成打包样本失败"
-
         Push-Location $testRoot
         try {
+            & cmd.exe /c "pack-prompt.bat --out `"$packedSample`" --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "生成打包样本失败"
+
             & cmd.exe /c "save-handoff.bat --from `"$packedSample`" --no-pause" | Out-Null
             Assert-True ($LASTEXITCODE -ne 0) "save-handoff 未拦截打包提示词内容"
 
