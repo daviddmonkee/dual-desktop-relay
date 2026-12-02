@@ -3,9 +3,18 @@ setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "RELAY_SELF=%~f0"
 set "RELAY_DIR=%~dp0"
-set "RELAY_ARGS=%*"
 set "NO_PAUSE=0"
-for %%A in (%*) do if /i "%%~A"=="--no-pause" set "NO_PAUSE=1"
+set "RELAY_ARGC=0"
+
+:parse_args
+if "%~1"=="" goto :args_done
+set /a RELAY_ARGC+=1
+set "RELAY_TMP=%~1"
+call set "RELAY_ARG_%RELAY_ARGC%=%%RELAY_TMP%%"
+if /i "%~1"=="--no-pause" set "NO_PAUSE=1"
+shift
+goto :parse_args
+:args_done
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $s=[IO.File]::ReadAllText($env:RELAY_SELF,[Text.Encoding]::UTF8); $m='###PS_'+'BEGIN###'; $code=$s.Substring($s.IndexOf($m)+$m.Length); & ([ScriptBlock]::Create($code))"
 set "EXIT_CODE=%ERRORLEVEL%"
@@ -17,19 +26,17 @@ exit /b %EXIT_CODE%
 $ErrorActionPreference = "Stop"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $baseDir = $env:RELAY_DIR
-$rawArgs = if ($env:RELAY_ARGS) { $env:RELAY_ARGS } else { "" }
 
 $tokens = New-Object System.Collections.Generic.List[string]
-foreach ($match in [regex]::Matches($rawArgs, '"([^"]*)"|(\S+)')) {
-    if ($match.Groups[1].Success) {
-        $tokens.Add($match.Groups[1].Value)
-    } else {
-        $tokens.Add($match.Groups[2].Value)
-    }
+$argc = if ($env:RELAY_ARGC) { [int]$env:RELAY_ARGC } else { 0 }
+for ($idx = 1; $idx -le $argc; $idx++) {
+    $val = [Environment]::GetEnvironmentVariable("RELAY_ARG_$idx")
+    if ($null -ne $val) { $tokens.Add($val) }
 }
 
 $outFile = $null
 $noClip = $false
+$noRedact = $false
 $budget = 24000
 for ($i = 0; $i -lt $tokens.Count; $i++) {
     if ($tokens[$i] -eq "--out") {
@@ -49,6 +56,8 @@ for ($i = 0; $i -lt $tokens.Count; $i++) {
         $i++
     } elseif ($tokens[$i] -eq "--no-clip") {
         $noClip = $true
+    } elseif ($tokens[$i] -eq "--no-redact") {
+        $noRedact = $true
     }
 }
 
@@ -83,6 +92,38 @@ function Test-NoReparsePointUnderBase {
         $curr = $parent.TrimEnd('\')
     }
     return $true
+}
+
+function Read-StreamSlice {
+    param(
+        [string]$FilePath,
+        [int]$StartLine,
+        [int]$MaxLines
+    )
+    $collected = New-Object System.Collections.Generic.List[string]
+    $hasMore = $false
+    $currentNo = 0
+    $reader = New-Object System.IO.StreamReader($FilePath, [Text.Encoding]::UTF8, $true)
+    try {
+        while (-not $reader.EndOfStream) {
+            $line = $reader.ReadLine()
+            $currentNo++
+            if ($currentNo -lt $StartLine) { continue }
+            if ($collected.Count -lt $MaxLines) {
+                $collected.Add($line)
+            } else {
+                $hasMore = $true
+                break
+            }
+        }
+    } finally {
+        $reader.Dispose()
+    }
+    return [PSCustomObject]@{
+        Lines = $collected
+        HasMore = $hasMore
+        LastCollectedLine = ($StartLine + $collected.Count - 1)
+    }
 }
 
 $baseFull = ([IO.Path]::GetFullPath($baseDir)).TrimEnd('\') + '\'
@@ -161,15 +202,15 @@ foreach ($rel in $refSet) {
         continue
     }
     if (Test-Path -LiteralPath $fullRef -PathType Leaf) {
-        $refRaw = ([IO.File]::ReadAllText($fullRef, [Text.Encoding]::UTF8) -replace "`r`n", "`n").TrimEnd()
-        $refLines = ($refRaw -split "`n").Count
+        $streamRes = Read-StreamSlice -FilePath $fullRef -StartLine 1 -MaxLines 300
         [void]$sb.AppendLine("")
         [void]$sb.AppendLine("================ $rel ================")
-        if ($refLines -le 300) {
-            [void]$sb.AppendLine($refRaw)
+        if (-not $streamRes.HasMore) {
+            $joinedRef = ($streamRes.Lines -join "`n").TrimEnd()
+            [void]$sb.AppendLine($joinedRef)
             $inlinedCount++
         } else {
-            [void]$sb.AppendLine("[文件 $rel 共 $refLines 行，超过 300 行自动内联上限，请按需手动上传该文件]")
+            [void]$sb.AppendLine("[文件 $rel 超过 300 行自动内联上限，已流式跳过，请按需手动上传该文件]")
             $skippedCount++
         }
     }
@@ -177,27 +218,48 @@ foreach ($rel in $refSet) {
 
 $sliceCount = 0
 foreach ($sl in $sliceList) {
-    $allLines = [IO.File]::ReadAllLines($sl.FullPath, [Text.Encoding]::UTF8)
-    if ($allLines.Count -eq 0 -or $sl.StartLine -gt $allLines.Count) { continue }
-    $actualEnd = [Math]::Min($sl.EndLine, $allLines.Count)
-    $truncatedNote = ""
-    if (($actualEnd - $sl.StartLine + 1) -gt 200) {
-        $actualEnd = $sl.StartLine + 199
-        $truncatedNote = "（已按单切片 200 行上限截断）"
-    }
+    $reqCount = $sl.EndLine - $sl.StartLine + 1
+    $capped = ($reqCount -gt 200)
+    $maxFetch = if ($capped) { 200 } else { $reqCount }
+    $sliceRes = Read-StreamSlice -FilePath $sl.FullPath -StartLine $sl.StartLine -MaxLines $maxFetch
+    if ($sliceRes.Lines.Count -eq 0) { continue }
+
+    $actualEnd = $sliceRes.LastCollectedLine
+    $truncatedNote = if ($capped -and $sliceRes.Lines.Count -eq 200) { "（已按单切片 200 行上限截断）" } else { "" }
     [void]$sb.AppendLine("")
     [void]$sb.AppendLine("================ 代码切片: $($sl.RelDisplay) (L$($sl.StartLine)-L$actualEnd)$truncatedNote ================")
-    for ($ln = $sl.StartLine; $ln -le $actualEnd; $ln++) {
-        [void]$sb.AppendLine(("{0,4} | {1}" -f $ln, $allLines[$ln - 1]))
+    for ($idx = 0; $idx -lt $sliceRes.Lines.Count; $idx++) {
+        $ln = $sl.StartLine + $idx
+        [void]$sb.AppendLine(("{0,4} | {1}" -f $ln, $sliceRes.Lines[$idx]))
     }
     $sliceCount++
 }
 
 $packed = ($sb.ToString() -replace "`r`n", "`n").TrimEnd() + "`n"
 
+# 本地敏感信息自动脱敏扫描
+$script:redactCount = 0
+if (-not $noRedact) {
+    $secretPatterns = @(
+        '(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
+        'AIza[0-9A-Za-z\-_]{35}',
+        '\bsk-[A-Za-z0-9\-_]{20,}\b',
+        '\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b',
+        '\bAKIA[0-9A-Z]{16}\b'
+    )
+    foreach ($sp in $secretPatterns) {
+        $packed = [regex]::Replace($packed, $sp, {
+            param($m)
+            $script:redactCount++
+            return "[REDACTED_SECRET]"
+        })
+    }
+}
+
 $nonAsciiCount = ([regex]::Matches($packed, '[^\x00-\x7F]')).Count
 $asciiCount = $packed.Length - $nonAsciiCount
 $estTokens = [int][Math]::Ceiling($nonAsciiCount * 1.2 + $asciiCount / 4.0)
+$redactLabel = if ($noRedact) { "脱敏关闭" } else { "脱敏 $script:redactCount 处" }
 
 if ($outFile) {
     $outParent = Split-Path -Parent $outFile
@@ -206,7 +268,10 @@ if ($outFile) {
     }
     [IO.File]::WriteAllText($outFile, $packed, $utf8NoBom)
     Write-Host "[成功] 已将接力提示词打包写入: $outFile" -ForegroundColor Green
-    Write-Host "       统计: $($packed.Length) 字符 | 粗略估算约 $estTokens tokens | 内联产出 $inlinedCount 个 | 代码切片 $sliceCount 处 | 跳过大文件 $skippedCount 个" -ForegroundColor DarkGray
+    Write-Host "       统计: $($packed.Length) 字符 | 粗略估算约 $estTokens tokens | 内联产出 $inlinedCount 个 | 代码切片 $sliceCount 处 | 跳过大文件 $skippedCount 个 | $redactLabel" -ForegroundColor DarkGray
+    if ($script:redactCount -gt 0) {
+        Write-Host "[安全] 检测到 $script:redactCount 处疑似密钥/私钥，已自动脱敏为 [REDACTED_SECRET]（如需明文可加 --no-redact）。" -ForegroundColor Yellow
+    }
     if ($blockedPaths -gt 0) {
         Write-Host "[安全] 已拦截 $blockedPaths 个越界、重解析点或绝对路径引用。" -ForegroundColor Yellow
     }
@@ -230,14 +295,17 @@ if (-not $noClip) {
 
 if ($clipOk) {
     Write-Host "[成功] 已将完整接力上下文复制到剪贴板！" -ForegroundColor Green
-    Write-Host "       统计: $($packed.Length) 字符 | 粗略估算约 $estTokens tokens | 内联产出 $inlinedCount 个 | 代码切片 $sliceCount 处 | 跳过大文件 $skippedCount 个" -ForegroundColor DarkGray
+    Write-Host "       统计: $($packed.Length) 字符 | 粗略估算约 $estTokens tokens | 内联产出 $inlinedCount 个 | 代码切片 $sliceCount 处 | 跳过大文件 $skippedCount 个 | $redactLabel" -ForegroundColor DarkGray
     Write-Host "       现在可直接打开 Gemini 桌面端（Alt + Space）或网页版，Ctrl + V 粘贴发送即可。" -ForegroundColor Yellow
 } elseif ($noClip) {
-    Write-Host "[完成] 已打包上下文（$($packed.Length) 字符 | 粗略估算约 $estTokens tokens | 内联 $inlinedCount | 切片 $sliceCount | 跳过 $skippedCount），按 --no-clip 未写入剪贴板。" -ForegroundColor Cyan
+    Write-Host "[完成] 已打包上下文（$($packed.Length) 字符 | 粗略估算约 $estTokens tokens | 内联 $inlinedCount | 切片 $sliceCount | 跳过 $skippedCount | $redactLabel），按 --no-clip 未写入剪贴板。" -ForegroundColor Cyan
 } else {
     Write-Host "[提示] 未能写入剪贴板，请使用 --out 参数输出到文件后手动复制。" -ForegroundColor Yellow
 }
 
+if ($script:redactCount -gt 0) {
+    Write-Host "[安全] 检测到 $script:redactCount 处疑似密钥/私钥，已自动脱敏为 [REDACTED_SECRET]（如需明文可加 --no-redact）。" -ForegroundColor Yellow
+}
 if ($blockedPaths -gt 0) {
     Write-Host "[安全] 已拦截 $blockedPaths 个越界、重解析点或绝对路径引用。" -ForegroundColor Yellow
 }

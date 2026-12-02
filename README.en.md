@@ -13,30 +13,29 @@ A lightweight local state and handoff setup for Windows users switching between 
 
 This repository is a **Markdown handoff convention + offline local text helpers**, built around normal use of official clients:
 
-* **Local files and clipboard only**: The scripts themselves make **zero network requests** (avoid passing remote UNC paths to `--from`/`--out`, and do not put secrets or credentials inside files referenced for packing).
-* **No client inspection or automation**: They never read browser cookies, credentials, app processes, or private APIs, never simulate UI clicks, and never rotate accounts or attempt to bypass rate limits.
-* **How it saves quota**: Pure engineering discipline—keep non-editing tasks (brainstorming, doc drafting, code review) in Gemini consumer chat so Antigravity quota is reserved for editing and running checks, and pass targeted `file:start-end` line slices on handoff instead of reading whole files repeatedly.
+* **Local, non-invasive by design**: All scripts only read/write text files in your project folder and the Windows clipboard. **Zero `app.asar` patching, zero CDP injection, zero process inspection, zero cookie/credential reading, and zero outbound network requests** (avoid passing remote UNC paths to `--from`/`--out`).
+* **Secret redaction before paste**: `pack-prompt.bat` scans packed context for common API keys and private key blocks by default and replaces them with `[REDACTED_SECRET]` (pass `--no-redact` to disable).
+* **How it saves quota**: Keep non-editing work (brainstorming, doc drafting, code review) in Gemini consumer chat, pass targeted `file:start-end` slices on handoff, and monitor local handoff water-level via `relay.bat` instead of reading whole files repeatedly.
 
 ---
 
 ## Inspiration & Attribution
 
-The handoff workflow is adapted from **[yan5xu/code-relay](https://github.com/yan5xu/code-relay)** (MIT License), along with two lightweight community patterns:
+The workflow adapts ideas from **[yan5xu/code-relay](https://github.com/yan5xu/code-relay)** (MIT License) and community context tools:
 
-* **[yan5xu/code-relay](https://github.com/yan5xu/code-relay)**: Boot-sequence state checking, explicit handoff snapshots instead of relying on automatic context compaction, and storing large artifacts outside the main state file.
-* **Lightweight handoff conventions**: Inspired by `YourAKShaw/handoff` (single-file overwrite capped at 80 lines) and `takaoumehara/cross-model-handoff` (copy-paste wake-up prompt across clients).
+* **[yan5xu/code-relay](https://github.com/yan5xu/code-relay)**: Boot-sequence state checking, explicit handoff snapshots instead of automatic compaction, and externalizing large artifacts.
+* **[elviscjn-cjn/antigravity-context-viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer)** (MIT License): Inspired the context water-level bar and per-part token budget breakdown in `relay.bat`. To preserve client integrity without modifying official app binaries, this repo implements it strictly via **local read-only estimation** on workspace files.
+* **Lightweight handoff conventions**: Inspired by `YourAKShaw/handoff` (80-line single-file overwrite cap) and `takaoumehara/cross-model-handoff` (copy-paste wake-up prompt).
 
 ---
 
 ## What Changed From `code-relay`
 
-`code-relay` is built for multi-repo teams using CLI tools and `git worktree`. For a **solo developer on Windows using GUI clients without CLI dependencies**, this repo simplifies the setup:
-
 | Area | Original `code-relay` | `dual-desktop-relay` |
 | :--- | :--- | :--- |
-| **Rule footprint** | Nearly 10 separate files (`AGENTS.md`, `BOOT.md`, `CORE.md`, `DEV-FLOW.md`, `STATUS.yml`, etc.) | Condensed into three core files: `GEMINI.md`, `SKILL.md`, and `HANDOFF.md` |
-| **Roles & permissions** | Assumes every agent can read/write local files and run terminal commands | Splits responsibilities between **Antigravity (local coding/tests)** and **Gemini Desktop/Web (read-only via Drive or packed slices for planning/review/docs)** with line-range targeting |
-| **Zero-dependency helpers** | Rule-driven conventions and manual updates | Built-in `.agents/skills/dual-relay/SKILL.md`, plus double-click helpers for init, write-back, clipboard watching, line-sliced prompt packing, multi-slot switching, rollback, and local cooldown timer |
+| **Rule footprint** | Nearly 10 separate control files | Condensed into `GEMINI.md`, `SKILL.md`, and `HANDOFF.md` |
+| **Roles & permissions** | Assumes every agent can edit local files and run terminal commands | Splits responsibilities between **Antigravity (local coding/tests)** and **Gemini Desktop/Web (planning/review/docs)** with line-range targeting |
+| **Zero-dependency helpers** | Rule-driven conventions and manual updates | Unified `relay.bat` dashboard plus double-click helpers for init, atomic write-back, clipboard watching, streaming prompt packing with secret redaction, slot-isolated rollback, and local cooldown memo |
 
 ---
 
@@ -45,13 +44,13 @@ The handoff workflow is adapted from **[yan5xu/code-relay](https://github.com/ya
 ### Good fit
 * **OS**: Windows 10 / Windows 11.
 * **Setup**:
-  * **Google Antigravity** for local editing, coding, and verification;
-  * **Gemini Desktop App for Windows** (`Alt + Space`) or **Gemini Web / PWA** for architecture notes, reviews, long drafts, or continuing work during Antigravity cooldowns;
-  * **Google Drive for Desktop** set to **Mirror files** — or **no Drive at all** using `pack-prompt.bat` to pack the context straight to your clipboard.
+  * **Google Antigravity** for local coding and verification;
+  * **Gemini Desktop App for Windows** (`Alt + Space`) or **Gemini Web / PWA** for planning, reviews, long drafts, or continuing during cooldowns;
+  * **Google Drive for Desktop** set to **Mirror files** — or **no Drive at all** using `relay.bat` (`[1]`) / `pack-prompt.bat`.
 
 ### Not a good fit
-* Multiple AI agents editing the **same repository concurrently** (this protocol is strictly serial).
-* Multi-repo team pipelines built around `git worktree` (use [yan5xu/code-relay](https://github.com/yan5xu/code-relay) directly).
+* Multiple AI agents editing the **same repository concurrently** (strictly serial).
+* Multi-repo pipelines built around `git worktree` (use [yan5xu/code-relay](https://github.com/yan5xu/code-relay) directly).
 
 ---
 
@@ -59,14 +58,15 @@ The handoff workflow is adapted from **[yan5xu/code-relay](https://github.com/ya
 
 ```text
 dual-desktop-relay/
+├── relay.bat                              # Unified console & local context water-level dashboard
 ├── GEMINI.md                              # Shared role split, line-range rules & handoff template
-├── HANDOFF.md                             # Current snapshot (<= 80 lines, overwritten each turn)
+├── HANDOFF.md                             # Current snapshot (<= 80 lines, atomic overwrite)
 ├── init-dual-relay.bat                    # Initialize folders/rules and copy wake-up prompt
-├── save-handoff.bat                       # Validate clipboard block, save history, optional --git-commit
-├── watch-handoff.bat                      # Optional foreground clipboard watcher, optional --git-commit
-├── pack-prompt.bat                        # Drive-free packer: rules, handoff, small outputs & line slices + token budget
+├── save-handoff.bat                       # Validate clipboard block, slot-isolated history, --git-commit
+├── watch-handoff.bat                      # Foreground clipboard watcher, slot-isolated history, --git-commit
+├── pack-prompt.bat                        # Streaming prompt packer with secret redaction & token budget
 ├── slot.bat                               # Multi-task slot switcher (list / save / use)
-├── rollback-handoff.bat                   # Restore any of the last 10 snapshots in .handoff-history/
+├── rollback-handoff.bat                   # Restore snapshots from .handoff-history/<slot>/
 ├── quota-timer.bat                        # Purely local 5h cooldown memo (.relay-quota.json)
 ├── .agents/
 │   └── skills/
@@ -76,7 +76,7 @@ dual-desktop-relay/
 ├── outputs/                               # Long drafts, reports, or plans (> 100 lines)
 │   └── .gitkeep
 ├── tests/
-│   └── simulate-relay.ps1                 # 18-case end-to-end simulation test suite
+│   └── simulate-relay.ps1                 # 22-case end-to-end simulation test suite
 ├── .github/workflows/ci.yml               # GitHub Actions Windows CI
 ├── .gitattributes                         # Enforce CRLF for .bat and LF for markdown/text
 ├── .gitignore
@@ -87,44 +87,33 @@ dual-desktop-relay/
 
 ---
 
-## Quick Start (3 Steps)
+## Quick Start (Start From `relay.bat`)
 
 ### 1. Initialize the workspace
-Place these files in your Google Drive mirrored folder (or copy the `.bat` files into an existing project root) and double-click **`init-dual-relay.bat`**.
+Place these files in your Google Drive mirrored folder (or copy the `.bat` files into an existing project root), double-click **`relay.bat`** and press `[7]` (or run `init-dual-relay.bat`):
 
-* Existing `GEMINI.md`, `SKILL.md`, and `HANDOFF.md` files are skipped by default so existing setups are not overwritten (pass `--force` to reset).
-* A ready-to-paste wake-up prompt is copied to your Windows clipboard.
+* Existing `GEMINI.md`, `SKILL.md`, and `HANDOFF.md` files are skipped by default (pass `--force` to reset).
+* A wake-up prompt is copied to your clipboard.
 
 ### 2. Work in Antigravity and hand off
-1. Open the folder in Antigravity (it picks up `GEMINI.md` and `.agents/skills/dual-relay/SKILL.md` automatically).
-2. Keep pure brainstorming, reviews, and long drafts in Gemini to save Antigravity quota for code edits and tests. When you want to switch clients or hit a quota limit, tell Antigravity:
+1. Open the folder in Antigravity (picks up `GEMINI.md` and `.agents/skills/dual-relay/SKILL.md`).
+2. Keep pure brainstorming, reviews, and long drafts in Gemini to reserve Antigravity quota for code edits and tests. When ready to switch, tell Antigravity:
    > **"Save current progress and prepare handoff"** (or **"保存当前进度，准备交接"**)
-3. Antigravity updates `HANDOFF.md` with `file:start-end` line ranges and outputs the wake-up prompt.
+3. Antigravity updates `HANDOFF.md` with `file:start-end` line ranges.
 
 ### 3. Continue in Gemini and write back locally
 1. **Load context (two options)**:
    * **With Google Drive**: Press `Alt + Space` to open Gemini Desktop (or Gemini Web), paste the wake-up prompt, and attach/reference `GEMINI.md` and `HANDOFF.md`.
-   * **Without Google Drive**: Double-click **`pack-prompt.bat`**. It packs `GEMINI.md`, `HANDOFF.md`, referenced `outputs/*.md` (<= 300 lines), and referenced `file:start-end` code slices (capped at 200 lines per slice, with path-traversal protection), printing a rough token estimate and warning if above `--budget` (default `24000` chars). Paste straight into Gemini.
-2. Gemini continues from the next-step instruction and prints an updated **`HANDOFF.md` code block** at the end of its response.
-3. **Write back locally (two options)** — both strip markdown fences, keep `.handoff.bak` + the last 10 snapshots in `.handoff-history/`, and optionally support `--git-commit` to commit **only** `HANDOFF.md` without touching other workspace changes:
-   * **Manual**: Click **Copy** on the code block and double-click **`save-handoff.bat`**.
-   * **Auto-watch**: Launch **`watch-handoff.bat`** beforehand (foreground window; close or press `Ctrl + C` to stop). Copying a valid handoff block updates `HANDOFF.md` automatically.
-4. Once back in Antigravity, tell it the handoff file is updated and to continue; it reads the targeted line ranges directly instead of scanning whole files.
-
----
-
-## Extra Utilities
-
-* **Local 5h cooldown memo (`quota-timer.bat`)**: Run `quota-timer.bat start` / `status` / `clear` (or double-click for the menu). Stores timestamps locally in `.relay-quota.json` with zero network calls or process probing.
-* **Multi-slot switching (`slot.bat`)**: Double-click for an interactive menu or run `slot.bat use feature-ui` to switch tasks while keeping a single `HANDOFF.md` at the project root.
-* **Snapshot rollback (`rollback-handoff.bat`)**: Double-click to browse `.handoff-history/` and restore any previous snapshot (or run `rollback-handoff.bat --latest`).
-* **Examples**: See [01-antigravity-handoff.md](./examples/01-antigravity-handoff.md) and [02-gemini-return-handoff.md](./examples/02-gemini-return-handoff.md).
+   * **Without Google Drive**: Press `[1]` in `relay.bat` (or run `pack-prompt.bat`). It streams `GEMINI.md`, `HANDOFF.md`, referenced `outputs/*.md` (<= 300 lines), and `file:start-end` slices (<= 200 lines, reparse-point & traversal safe), redacts detected secrets, and copies to clipboard.
+2. Gemini prints an updated **`HANDOFF.md` code block** at the end of its response.
+3. **Write back locally**: Press `[2]` in `relay.bat` (`save-handoff.bat`) after clicking Copy, or launch `[3]` (`watch-handoff.bat`) beforehand. Snapshots are stored per slot in `.handoff-history/<slot>/` (up to 10 per slot), with optional `--git-commit` to commit only `HANDOFF.md`.
+4. Back in Antigravity, tell it the handoff file is updated and to continue.
 
 ---
 
 ## Local Simulation Tests
 
-Run the **18-case** simulation suite locally (runs inside a temporary directory and restores plain-text clipboard content on exit):
+Run the **22-case** simulation suite locally (runs inside a temporary directory and restores plain-text clipboard content on exit):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\simulate-relay.ps1
@@ -134,17 +123,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\simulate-relay.ps1
 
 ## Known Limitations
 
-1. **Clipboard step required for write-back**: Because Gemini Desktop/Web on Windows cannot edit local disk files directly, copying the final code block is still needed.
-2. **Shared account quota behavior**: On a single Google AI plan, Antigravity coding limits and Gemini consumer chat limits are separate in practice, making them complementary for alternating work rather than doubling raw capacity.
-3. **Google Drive sync lag**: When using Drive, wait a few seconds after saving `HANDOFF.md` before asking Gemini to read it (or use `pack-prompt.bat` directly).
-4. **Serial workflow only**: Do not edit the same file in both clients at once.
-
----
-
-## Roadmap
-
-* Direct local folder mode once Windows Gemini Desktop supports local directory mounting.
-* Optional prompt variants for other desktop/web AI clients.
+1. **Clipboard step required for write-back**: Gemini Desktop/Web on Windows cannot edit local disk files directly.
+2. **Local water-level estimation only**: `relay.bat` estimates size from local project files without reading Antigravity private runtime internals or live account quota.
+3. **Google Drive sync lag**: Wait a few seconds after saving `HANDOFF.md` when using Drive (or use `pack-prompt.bat` directly).
+4. **Serial workflow only**: Do not edit the same file in both clients simultaneously.
 
 ---
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## [v0.4.0] - 2026-12-02
+
+### Added
+- `relay.bat`: 新增统一总控入口与纯本地上下文水位看板（展示当前槽位、协议底座与回执估算 Token、打包预算进度条、历史快照数与本地冷却状态），支持 `status --no-pause` 与数字菜单一键触发全部工具（看板设计灵感致谢 `elviscjn-cjn/antigravity-context-viewer`，采用纯本地零侵入实现）。
+- `pack-prompt.bat` 敏感信息自动脱敏：默认本地识别 `AIza...`、`sk-...`、`ghp_...`、`AKIA...` 与私钥块并替换为 `[REDACTED_SECRET]`（支持 `--no-redact` 关闭）。
+- 槽位级历史快照隔离：`save-handoff.bat`、`watch-handoff.bat` 与 `rollback-handoff.bat` 按当前激活槽位隔离读写 `.handoff-history/<slot>/`，切换槽位后回滚绝不串槽。
+
+### Changed
+- 批处理安全传参升级：全部 8 个 `.bat` 改为 `shift` + `RELAY_TMP` 逐参数环境变量传递，彻底修复含 `&`、引号和 `!` 特殊字符路径的 CMD 解析截断问题，并修复 `init-dual-relay.bat` 识别 `"--force"`。
+- `pack-prompt.bat` 改用 `StreamReader` 流式按行读取 `outputs/*.md` 与代码切片，避免整份加载超大文件进入内存。
+- `save-handoff.bat`、`watch-handoff.bat`、`rollback-handoff.bat`、`slot.bat` 写入 `HANDOFF.md` 改为先落盘临时文件 `.handoff.tmp.*` 再原子替换。
+- `tests/simulate-relay.ps1` 扩充至 22 项，新增槽位历史隔离、密钥脱敏与 `--no-redact`、含 `&` 路径传参及 `relay.bat status` 测试，同步更新双语 README。
+
 ## [v0.3.1] - 2026-12-01
 
 ### Fixed

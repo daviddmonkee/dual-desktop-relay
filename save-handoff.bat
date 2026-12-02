@@ -3,9 +3,18 @@ setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "RELAY_SELF=%~f0"
 set "RELAY_DIR=%~dp0"
-set "RELAY_ARGS=%*"
 set "NO_PAUSE=0"
-for %%A in (%*) do if /i "%%~A"=="--no-pause" set "NO_PAUSE=1"
+set "RELAY_ARGC=0"
+
+:parse_args
+if "%~1"=="" goto :args_done
+set /a RELAY_ARGC+=1
+set "RELAY_TMP=%~1"
+call set "RELAY_ARG_%RELAY_ARGC%=%%RELAY_TMP%%"
+if /i "%~1"=="--no-pause" set "NO_PAUSE=1"
+shift
+goto :parse_args
+:args_done
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $s=[IO.File]::ReadAllText($env:RELAY_SELF,[Text.Encoding]::UTF8); $m='###PS_'+'BEGIN###'; $code=$s.Substring($s.IndexOf($m)+$m.Length); & ([ScriptBlock]::Create($code))"
 set "EXIT_CODE=%ERRORLEVEL%"
@@ -17,15 +26,12 @@ exit /b %EXIT_CODE%
 $ErrorActionPreference = "Stop"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $baseDir = $env:RELAY_DIR
-$rawArgs = if ($env:RELAY_ARGS) { $env:RELAY_ARGS } else { "" }
 
 $tokens = New-Object System.Collections.Generic.List[string]
-foreach ($match in [regex]::Matches($rawArgs, '"([^"]*)"|(\S+)')) {
-    if ($match.Groups[1].Success) {
-        $tokens.Add($match.Groups[1].Value)
-    } else {
-        $tokens.Add($match.Groups[2].Value)
-    }
+$argc = if ($env:RELAY_ARGC) { [int]$env:RELAY_ARGC } else { 0 }
+for ($idx = 1; $idx -le $argc; $idx++) {
+    $val = [Environment]::GetEnvironmentVariable("RELAY_ARG_$idx")
+    if ($null -ne $val) { $tokens.Add($val) }
 }
 
 $fromFile = $null
@@ -40,6 +46,35 @@ for ($i = 0; $i -lt $tokens.Count; $i++) {
         $i++
     } elseif ($tokens[$i] -eq "--git-commit") {
         $gitCommit = $true
+    }
+}
+
+function Get-CurrentSlotName {
+    $marker = Join-Path $baseDir ".handoff-slots\.current"
+    if (Test-Path -LiteralPath $marker) {
+        $n = ([IO.File]::ReadAllText($marker, [Text.Encoding]::UTF8)).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($n) -and $n -match '^[\w\-\u4e00-\u9fa5]+$') {
+            return $n
+        }
+    }
+    return "default"
+}
+
+function Write-AtomicUtf8File {
+    param([string]$TargetPath, [string]$Content)
+    $parent = Split-Path -Parent $TargetPath
+    $tmpPath = Join-Path $parent (".handoff.tmp.{0}.{1}" -f $PID, ([guid]::NewGuid().ToString("N").Substring(0, 6)))
+    try {
+        [IO.File]::WriteAllText($tmpPath, $Content, $utf8NoBom)
+        try {
+            Move-Item -LiteralPath $tmpPath -Destination $TargetPath -Force -ErrorAction Stop
+        } catch {
+            [IO.File]::Copy($tmpPath, $TargetPath, $true)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmpPath) {
+            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -91,9 +126,10 @@ if (-not $hasHeader -or $isPackedPrompt -or -not $hasField) {
     exit 1
 }
 
+$currSlot = Get-CurrentSlotName
 $handoffPath = Join-Path $baseDir "HANDOFF.md"
 $backupPath = Join-Path $baseDir ".handoff.bak"
-$historyDir = Join-Path $baseDir ".handoff-history"
+$historyDir = Join-Path (Join-Path $baseDir ".handoff-history") $currSlot
 
 if (Test-Path -LiteralPath $handoffPath) {
     Copy-Item -LiteralPath $handoffPath -Destination $backupPath -Force
@@ -112,12 +148,12 @@ if (Test-Path -LiteralPath $handoffPath) {
     }
 }
 
-[IO.File]::WriteAllText($handoffPath, $normalized + "`n", $utf8NoBom)
+Write-AtomicUtf8File -TargetPath $handoffPath -Content ($normalized + "`n")
 
 $lineCount = ($normalized -split "`n").Count
-Write-Host "[成功] 已更新 HANDOFF.md（共 $lineCount 行，UTF-8 无 BOM）。" -ForegroundColor Green
+Write-Host "[成功] 已更新 HANDOFF.md（槽位 [$currSlot]，共 $lineCount 行，UTF-8 无 BOM）。" -ForegroundColor Green
 if (Test-Path -LiteralPath $backupPath) {
-    Write-Host "       旧版回执已备份至 .handoff.bak 与 .handoff-history\" -ForegroundColor DarkGray
+    Write-Host "       旧版回执已备份至 .handoff.bak 与 .handoff-history\$currSlot\" -ForegroundColor DarkGray
 }
 if ($lineCount -gt 80) {
     Write-Host "[提示] 当前回执共 $lineCount 行，超过了 80 行建议上限，请精简并将长内容移入 outputs/ 目录。" -ForegroundColor Yellow

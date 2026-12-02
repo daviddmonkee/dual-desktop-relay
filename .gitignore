@@ -15,6 +15,7 @@ $RECYCLE.BIN/
 # 本项目临时草稿、历史快照与多槽位状态
 outputs/*.tmp
 .handoff.bak
+.handoff.tmp.*
 .handoff-history/
 .handoff-slots/
 .relay-quota.json

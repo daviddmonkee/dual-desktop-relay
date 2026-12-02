@@ -3,9 +3,18 @@ setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "RELAY_SELF=%~f0"
 set "RELAY_DIR=%~dp0"
-set "RELAY_ARGS=%*"
 set "NO_PAUSE=0"
-for %%A in (%*) do if /i "%%~A"=="--no-pause" set "NO_PAUSE=1"
+set "RELAY_ARGC=0"
+
+:parse_args
+if "%~1"=="" goto :args_done
+set /a RELAY_ARGC+=1
+set "RELAY_TMP=%~1"
+call set "RELAY_ARG_%RELAY_ARGC%=%%RELAY_TMP%%"
+if /i "%~1"=="--no-pause" set "NO_PAUSE=1"
+shift
+goto :parse_args
+:args_done
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $s=[IO.File]::ReadAllText($env:RELAY_SELF,[Text.Encoding]::UTF8); $m='###PS_'+'BEGIN###'; $code=$s.Substring($s.IndexOf($m)+$m.Length); & ([ScriptBlock]::Create($code))"
 set "EXIT_CODE=%ERRORLEVEL%"
@@ -17,15 +26,12 @@ exit /b %EXIT_CODE%
 $ErrorActionPreference = "Stop"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $baseDir = $env:RELAY_DIR
-$rawArgs = if ($env:RELAY_ARGS) { $env:RELAY_ARGS } else { "" }
 
 $tokens = New-Object System.Collections.Generic.List[string]
-foreach ($match in [regex]::Matches($rawArgs, '"([^"]*)"|(\S+)')) {
-    if ($match.Groups[1].Success) {
-        $tokens.Add($match.Groups[1].Value)
-    } else {
-        $tokens.Add($match.Groups[2].Value)
-    }
+$argc = if ($env:RELAY_ARGC) { [int]$env:RELAY_ARGC } else { 0 }
+for ($idx = 1; $idx -le $argc; $idx++) {
+    $val = [Environment]::GetEnvironmentVariable("RELAY_ARG_$idx")
+    if ($null -ne $val) { $tokens.Add($val) }
 }
 
 $noClip = $false
@@ -44,7 +50,25 @@ $slotsDir = Join-Path $baseDir ".handoff-slots"
 $currentMarker = Join-Path $slotsDir ".current"
 $handoffPath = Join-Path $baseDir "HANDOFF.md"
 
-$desktopPrompt = '请通过 @Google Drive 读取共享项目目录中的 `GEMINI.md` 和 `HANDOFF.md`（如果回执里提到了 `outputs/` 下的文件，也一并读取；如果没有挂载 Drive，我将直接上传这两个文件）。请按 `GEMINI.md` 的约定，从 `HANDOFF.md` 的“下一步要做的事”接着推进。本轮结束时，请在回复最后附带一份更新后的完整 `HANDOFF.md` Markdown 代码块，方便我写回本地。'
+$desktopPrompt = '请通过 @Google Drive 读取共享项目目录中的 `GEMINI.md` 和 `HANDOFF.md`（如果回执里提到了 `outputs/` 下的文件，也一并读取；如果没有挂载 Drive，请使用 `pack-prompt.bat` 打包粘贴或直接上传这两个文件）。请按 `GEMINI.md` 的约定，从 `HANDOFF.md` 的“下一步要做的事”接着推进。本轮结束时，请在回复最后附带一份更新后的完整 `HANDOFF.md` Markdown 代码块，方便我写回本地。'
+
+function Write-AtomicUtf8File {
+    param([string]$TargetPath, [string]$Content)
+    $parent = Split-Path -Parent $TargetPath
+    $tmpPath = Join-Path $parent (".handoff.tmp.{0}.{1}" -f $PID, ([guid]::NewGuid().ToString("N").Substring(0, 6)))
+    try {
+        [IO.File]::WriteAllText($tmpPath, $Content, $utf8NoBom)
+        try {
+            Move-Item -LiteralPath $tmpPath -Destination $TargetPath -Force -ErrorAction Stop
+        } catch {
+            [IO.File]::Copy($tmpPath, $TargetPath, $true)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmpPath) {
+            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
 
 function Assert-SlotName {
     param([string]$Name)
@@ -108,7 +132,7 @@ function Save-Slot {
     New-Item -ItemType Directory -Force -Path $slotsDir | Out-Null
     $dest = Join-Path $slotsDir "$Name.md"
     $raw = ([IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8) -replace "`r`n", "`n").TrimEnd() + "`n"
-    [IO.File]::WriteAllText($dest, $raw, $utf8NoBom)
+    Write-AtomicUtf8File -TargetPath $dest -Content $raw
     [IO.File]::WriteAllText($currentMarker, $Name, $utf8NoBom)
     Write-Host "[成功] 已将当前 HANDOFF.md 保存到槽位 [$Name]。" -ForegroundColor Green
 }
@@ -119,17 +143,16 @@ function Use-Slot {
     New-Item -ItemType Directory -Force -Path $slotsDir | Out-Null
     $oldName = Get-CurrentSlotName
 
-    # 切换前先把根目录当前 HANDOFF.md 存回旧槽位
     if (Test-Path -LiteralPath $handoffPath) {
         $oldSlotFile = Join-Path $slotsDir "$oldName.md"
         $oldRaw = ([IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8) -replace "`r`n", "`n").TrimEnd() + "`n"
-        [IO.File]::WriteAllText($oldSlotFile, $oldRaw, $utf8NoBom)
+        Write-AtomicUtf8File -TargetPath $oldSlotFile -Content $oldRaw
     }
 
     $targetSlotFile = Join-Path $slotsDir "$Name.md"
     if (Test-Path -LiteralPath $targetSlotFile) {
         $targetRaw = ([IO.File]::ReadAllText($targetSlotFile, [Text.Encoding]::UTF8) -replace "`r`n", "`n").TrimEnd() + "`n"
-        [IO.File]::WriteAllText($handoffPath, $targetRaw, $utf8NoBom)
+        Write-AtomicUtf8File -TargetPath $handoffPath -Content $targetRaw
         Write-Host "[成功] 已从槽位 [$oldName] 切换到已有槽位 [$Name]。" -ForegroundColor Green
     } else {
         $nowStr = Get-Date -Format "yyyy-MM-dd HH:mm"
@@ -146,8 +169,8 @@ function Use-Slot {
 - **下一步要做的事**：填写该分支任务的第一个执行动作。
 "@
         $normTpl = ($template -replace "`r`n", "`n").TrimEnd() + "`n"
-        [IO.File]::WriteAllText($handoffPath, $normTpl, $utf8NoBom)
-        [IO.File]::WriteAllText($targetSlotFile, $normTpl, $utf8NoBom)
+        Write-AtomicUtf8File -TargetPath $handoffPath -Content $normTpl
+        Write-AtomicUtf8File -TargetPath $targetSlotFile -Content $normTpl
         Write-Host "[成功] 已新建并切换到槽位 [$Name]（原进度已保存在 [$oldName]）。" -ForegroundColor Green
     }
 
@@ -194,7 +217,6 @@ if ($posArgs.Count -gt 0) {
     }
 }
 
-# 交互菜单模式（双击直接运行）
 while ($true) {
     Write-Host ""
     Show-Slots

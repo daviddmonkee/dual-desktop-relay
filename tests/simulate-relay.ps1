@@ -30,13 +30,14 @@ function Test-Case {
         [string]$Name,
         [scriptblock]$Body
     )
-    Write-Host "[$Index/18] $Name ..." -NoNewline
+    Write-Host "[$Index/22] $Name ..." -NoNewline
     & $Body
     Write-Host " PASS" -ForegroundColor Green
 }
 
 try {
     $allBats = @(
+        "relay.bat",
         "init-dual-relay.bat",
         "save-handoff.bat",
         "watch-handoff.bat",
@@ -127,7 +128,7 @@ try {
 
         Push-Location $testRoot
         try {
-            & cmd.exe /c "init-dual-relay.bat --force --no-pause" | Out-Null
+            & cmd.exe /c 'init-dual-relay.bat "--force" --no-pause' | Out-Null
             Assert-True ($LASTEXITCODE -eq 0) "--force 重置失败"
         } finally {
             Pop-Location
@@ -142,7 +143,7 @@ try {
         $planLines = @("# 详细架构设计方案") + (1..120 | ForEach-Object { "- 设计细节第 $_ 条" })
         [IO.File]::WriteAllText($outPlan, ($planLines -join "`n") + "`n", $utf8NoBom)
 
-        $aHandoff = @"
+        $aHandoff = @'
 # 环境与任务回执 (HANDOFF)
 - **最后执行端**：Antigravity 桌面端
 - **更新时间**：2026-12-01 22:30
@@ -153,7 +154,7 @@ try {
   - `outputs/20261201-plan.md` — 超过 100 行的详细方案
 - **当前卡点与避坑**：5 小时限流即将触发，交由 Gemini 端继续审阅方案
 - **下一步要做的事**：审阅 `outputs/20261201-plan.md` 并给出边界测试用例。
-"@
+'@
         $handoffPath = Join-Path $testRoot "HANDOFF.md"
         [IO.File]::WriteAllText($handoffPath, ($aHandoff -replace "`r`n", "`n") + "`n", $utf8NoBom)
 
@@ -181,8 +182,8 @@ try {
     # 5. 模拟 B 端带代码围栏的合法回执写回与旧版备份
     Test-Case 5 "模拟 Gemini 围栏回执剥离写回与 .handoff.bak 备份" {
         $validFile = Join-Path $testRoot "valid clip.txt"
-        $validText = @"
-``````markdown
+        $validText = @'
+```markdown
 # 环境与任务回执 (HANDOFF)
 - **最后执行端**：Gemini 桌面端
 - **更新时间**：2026-12-01 22:32
@@ -193,8 +194,8 @@ try {
   - `outputs/20261201-plan.md` — 已增补异常处理建议
 - **当前卡点与避坑**：注意批处理必须保持 CRLF 行尾
 - **下一步要做的事**：切回 Antigravity 落地测试代码。
-``````
-"@
+```
+'@
         [IO.File]::WriteAllText($validFile, $validText, $utf8NoBom)
         Push-Location $testRoot
         try {
@@ -253,8 +254,8 @@ try {
         $mid2 = [IO.File]::ReadAllText($handoffPath, [Text.Encoding]::UTF8)
         Assert-True ($mid2 -match "WATCH_BEFORE_MARKER") "缺少结构的伪造文本误触发了写入"
 
-        $watchValid = @"
-``````markdown
+        $watchValid = @'
+```markdown
 # 环境与任务回执 (HANDOFF)
 - **最后执行端**：Gemini 网页版
 - **更新时间**：2026-12-01 22:35
@@ -265,8 +266,8 @@ try {
   - `watch-handoff.bat` — 自动监听写回脚本
 - **当前卡点与避坑**：无
 - **下一步要做的事**：由 Antigravity 恢复接管并核验最终状态。
-``````
-"@
+```
+'@
         [IO.File]::WriteAllText($clipFile, $watchValid, $utf8NoBom)
 
         $exited = $proc.WaitForExit(10000)
@@ -296,7 +297,7 @@ try {
         [IO.File]::WriteAllText($smallPath, ((1..20 | ForEach-Object { "SMALL_LINE_$_" }) -join "`n") + "`n", $utf8NoBom)
         [IO.File]::WriteAllText($hugePath, ((1..330 | ForEach-Object { "HUGE_LINE_$_" }) -join "`n") + "`n", $utf8NoBom)
 
-        $packHandoff = @"
+        $packHandoff = @'
 # 环境与任务回执 (HANDOFF)
 - **最后执行端**：Antigravity 桌面端
 - **更新时间**：2026-12-01 22:45
@@ -308,7 +309,7 @@ try {
   - `outputs/huge-log.md` — 超过 300 行的大文件
 - **当前卡点与避坑**：无
 - **下一步要做的事**：直接根据内联内容继续分析。
-"@
+'@
         [IO.File]::WriteAllText((Join-Path $testRoot "HANDOFF.md"), ($packHandoff -replace "`r`n", "`n") + "`n", $utf8NoBom)
 
         $outPack = Join-Path $testRoot "packed prompt.txt"
@@ -361,12 +362,17 @@ try {
         }
     }
 
-    # 11. 模拟多版本历史快照与 rollback-handoff.bat 回滚
-    Test-Case 11 "模拟 .handoff-history/ 历史快照与 rollback-handoff.bat 回滚" {
-        $histDir = Join-Path $testRoot ".handoff-history"
-        if (Test-Path -LiteralPath $histDir) {
-            Remove-Item -LiteralPath $histDir -Recurse -Force
+    # 11. 模拟槽位级历史快照与 rollback-handoff.bat 回滚
+    Test-Case 11 "模拟 .handoff-history/<slot>/ 历史快照与 rollback-handoff.bat 回滚" {
+        $histRoot = Join-Path $testRoot ".handoff-history"
+        if (Test-Path -LiteralPath $histRoot) {
+            Remove-Item -LiteralPath $histRoot -Recurse -Force
         }
+        Push-Location $testRoot
+        try {
+            & cmd.exe /c "slot.bat use default --no-clip --no-pause" | Out-Null
+        } finally { Pop-Location }
+
         $handoffPath = Join-Path $testRoot "HANDOFF.md"
         [IO.File]::WriteAllText($handoffPath, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：REV_0`n", $utf8NoBom)
 
@@ -383,9 +389,10 @@ try {
             }
         }
 
-        Assert-True (Test-Path -LiteralPath $histDir) "未创建 .handoff-history 目录"
-        $histFiles = @(Get-ChildItem -LiteralPath $histDir -Filter "*-HANDOFF.md")
-        Assert-True ($histFiles.Count -eq 3) "历史快照数量预期为 3，实际为 $($histFiles.Count)"
+        $defaultHistDir = Join-Path $histRoot "default"
+        Assert-True (Test-Path -LiteralPath $defaultHistDir) "未创建 .handoff-history\default 目录"
+        $histFiles = @(Get-ChildItem -LiteralPath $defaultHistDir -Filter "*-HANDOFF.md")
+        Assert-True ($histFiles.Count -eq 3) "default 槽位历史快照数量预期为 3，实际为 $($histFiles.Count)"
 
         Push-Location $testRoot
         try {
@@ -597,8 +604,127 @@ try {
         Assert-True ($ngOut -match "不是 Git 仓库") "未打印友好的非 Git 仓库跳过提示: $ngOut"
     }
 
+    # 19. 槽位级历史隔离防串槽测试
+    Test-Case 19 "模拟槽位级历史隔离，切换槽位后回滚绝不串槽" {
+        Push-Location $testRoot
+        try {
+            & cmd.exe /c "slot.bat use slot-b --no-clip --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "切换到 slot-b 失败"
+
+            $b1 = Join-Path $testRoot "b1.txt"
+            $b2 = Join-Path $testRoot "b2.txt"
+            [IO.File]::WriteAllText($b1, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：SLOT_B_V1`n", $utf8NoBom)
+            [IO.File]::WriteAllText($b2, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：SLOT_B_V2`n", $utf8NoBom)
+
+            Start-Sleep -Milliseconds 30
+            & cmd.exe /c "save-handoff.bat --from `"$b1`" --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "保存 b1 失败"
+            Start-Sleep -Milliseconds 30
+            & cmd.exe /c "save-handoff.bat --from `"$b2`" --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "保存 b2 失败"
+
+            & cmd.exe /c "rollback-handoff.bat --latest --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "slot-b 回滚失败"
+            $bRestored = [IO.File]::ReadAllText((Join-Path $testRoot "HANDOFF.md"), [Text.Encoding]::UTF8)
+            Assert-True ($bRestored -match "SLOT_B_V1") "slot-b 未回滚到自身的 SLOT_B_V1"
+
+            # 切换到空白槽位 slot-c，确认列表与回滚不会串出 default 或 slot-b 的快照
+            & cmd.exe /c "slot.bat use slot-c --no-clip --no-pause" | Out-Null
+            $cList = (& cmd.exe /c "rollback-handoff.bat --list --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0 -and $cList -match "暂无历史快照") "空白槽位 slot-c 错误读取了其他槽位历史: $cList"
+
+            & cmd.exe /c "rollback-handoff.bat --latest --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -ne 0) "空白槽位 slot-c 不应允许回滚"
+        } finally {
+            Pop-Location
+        }
+    }
+
+    # 20. pack-prompt.bat 敏感密钥自动脱敏与 --no-redact 开关测试
+    Test-Case 20 "模拟 pack-prompt.bat 敏感密钥自动脱敏与 --no-redact" {
+        $srcDir = Join-Path $testRoot "src"
+        New-Item -ItemType Directory -Force -Path $srcDir | Out-Null
+        # 运行时动态拼接伪造示例密钥，避免源码中出现完整固定模式触发误报
+        $fakeGoogleKey = "AIza" + "SyDummyTestKey1234567890123456789012345"
+        $fakeGhToken = "ghp_" + "DummyTestToken1234567890123456789012"
+        $secretLines = @(
+            "const a = '$fakeGoogleKey';",
+            "const b = '$fakeGhToken';",
+            "const c = 'normal_config_value';"
+        )
+        [IO.File]::WriteAllText((Join-Path $srcDir "secrets.ts"), ($secretLines -join "`n") + "`n", $utf8NoBom)
+
+        $secHandoff = @'
+# 环境与任务回执 (HANDOFF)
+- **最后执行端**：Antigravity 桌面端
+- **当前总目标**：测试密钥脱敏
+- **涉及关键文件**：
+  - `src/secrets.ts:1-3` — 含伪造密钥样例
+- **下一步要做的事**：核查配置。
+'@
+        [IO.File]::WriteAllText((Join-Path $testRoot "HANDOFF.md"), ($secHandoff -replace "`r`n", "`n") + "`n", $utf8NoBom)
+
+        $redactedOut = Join-Path $testRoot "packed redacted.txt"
+        $rawOut = Join-Path $testRoot "packed raw.txt"
+        Push-Location $testRoot
+        try {
+            $redactStdout = (& cmd.exe /c "pack-prompt.bat --out `"$redactedOut`" --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0) "脱敏打包失败"
+            Assert-True ($redactStdout -match "已自动脱敏") "未打印脱敏提示: $redactStdout"
+
+            & cmd.exe /c "pack-prompt.bat --out `"$rawOut`" --no-redact --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "--no-redact 打包失败"
+        } finally {
+            Pop-Location
+        }
+
+        $redactedTxt = [IO.File]::ReadAllText($redactedOut, [Text.Encoding]::UTF8)
+        $rawTxt = [IO.File]::ReadAllText($rawOut, [Text.Encoding]::UTF8)
+        Assert-True ($redactedTxt -match "\[REDACTED_SECRET\]") "未写入脱敏占位符"
+        Assert-True ($redactedTxt -notmatch "SyDummyTestKey") "Google Key 明文未脱敏"
+        Assert-True ($redactedTxt -notmatch "DummyTestToken") "GitHub Token 明文未脱敏"
+        Assert-True ($redactedTxt -match "normal_config_value") "正常文本被误脱敏"
+        Assert-True ($rawTxt -match "SyDummyTestKey" -and $rawTxt -match "DummyTestToken") "--no-redact 未保留明文"
+    }
+
+    # 21. 含 & 特殊字符路径参数传递测试（修复 CMD 参数转义）
+    Test-Case 21 "模拟含 & 字符路径参数传递无损通过" {
+        $ampIn = Join-Path $testRoot "in & out.txt"
+        $ampOut = Join-Path $testRoot "packed & result.txt"
+        [IO.File]::WriteAllText($ampIn, "# 环境与任务回执 (HANDOFF)`n- **当前总目标**：AMP_PATH_OK`n", $utf8NoBom)
+
+        Push-Location $testRoot
+        try {
+            & cmd.exe /c "save-handoff.bat --from `"$ampIn`" --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "save-handoff 传含 & 路径失败"
+
+            & cmd.exe /c "pack-prompt.bat --out `"$ampOut`" --no-pause" | Out-Null
+            Assert-True ($LASTEXITCODE -eq 0) "pack-prompt 传含 & 路径失败"
+        } finally {
+            Pop-Location
+        }
+
+        $ampSaved = [IO.File]::ReadAllText((Join-Path $testRoot "HANDOFF.md"), [Text.Encoding]::UTF8)
+        $ampPacked = [IO.File]::ReadAllText($ampOut, [Text.Encoding]::UTF8)
+        Assert-True ($ampSaved -match "AMP_PATH_OK") "含 & 输入路径未能写入 HANDOFF.md"
+        Assert-True ($ampPacked -match "AMP_PATH_OK") "含 & 输出路径未生成有效打包结果"
+    }
+
+    # 22. relay.bat status 总控与上下文水位看板校验
+    Test-Case 22 "模拟 relay.bat status 本地上下文水位看板" {
+        Push-Location $testRoot
+        try {
+            $dashOut = (& cmd.exe /c "relay.bat status --no-pause" 2>&1 | Out-String)
+            Assert-True ($LASTEXITCODE -eq 0) "relay.bat status 失败: $dashOut"
+        } finally {
+            Pop-Location
+        }
+        Assert-True ($dashOut -match "HANDOFF\.md" -and $dashOut -match "tokens" -and $dashOut -match "打包水位") "看板输出缺少核心水位信息: $dashOut"
+        Assert-True ($dashOut -match "当前槽位\s*:\s*\[slot-c\]") "看板未正确识别当前槽位 slot-c: $dashOut"
+    }
+
     Write-Host ""
-    Write-Host "[ALL 18 SIMULATION TESTS PASSED]" -ForegroundColor Green
+    Write-Host "[ALL 22 SIMULATION TESTS PASSED]" -ForegroundColor Green
     exit 0
 }
 finally {

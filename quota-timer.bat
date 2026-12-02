@@ -3,9 +3,18 @@ setlocal DisableDelayedExpansion
 chcp 65001 >nul
 set "RELAY_SELF=%~f0"
 set "RELAY_DIR=%~dp0"
-set "RELAY_ARGS=%*"
 set "NO_PAUSE=0"
-for %%A in (%*) do if /i "%%~A"=="--no-pause" set "NO_PAUSE=1"
+set "RELAY_ARGC=0"
+
+:parse_args
+if "%~1"=="" goto :args_done
+set /a RELAY_ARGC+=1
+set "RELAY_TMP=%~1"
+call set "RELAY_ARG_%RELAY_ARGC%=%%RELAY_TMP%%"
+if /i "%~1"=="--no-pause" set "NO_PAUSE=1"
+shift
+goto :parse_args
+:args_done
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $s=[IO.File]::ReadAllText($env:RELAY_SELF,[Text.Encoding]::UTF8); $m='###PS_'+'BEGIN###'; $code=$s.Substring($s.IndexOf($m)+$m.Length); & ([ScriptBlock]::Create($code))"
 set "EXIT_CODE=%ERRORLEVEL%"
@@ -17,15 +26,12 @@ exit /b %EXIT_CODE%
 $ErrorActionPreference = "Stop"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $baseDir = $env:RELAY_DIR
-$rawArgs = if ($env:RELAY_ARGS) { $env:RELAY_ARGS } else { "" }
 
 $tokens = New-Object System.Collections.Generic.List[string]
-foreach ($match in [regex]::Matches($rawArgs, '"([^"]*)"|(\S+)')) {
-    if ($match.Groups[1].Success) {
-        $tokens.Add($match.Groups[1].Value)
-    } else {
-        $tokens.Add($match.Groups[2].Value)
-    }
+$argc = if ($env:RELAY_ARGC) { [int]$env:RELAY_ARGC } else { 0 }
+for ($idx = 1; $idx -le $argc; $idx++) {
+    $val = [Environment]::GetEnvironmentVariable("RELAY_ARG_$idx")
+    if ($null -ne $val) { $tokens.Add($val) }
 }
 
 $durationMinutes = 300.0
@@ -108,7 +114,6 @@ if ($posArgs.Count -gt 0) {
     }
 }
 
-# 无参数交互菜单
 while ($true) {
     Write-Host ""
     Show-CooldownStatus
